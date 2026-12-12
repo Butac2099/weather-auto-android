@@ -1,0 +1,183 @@
+name: Android CI
+run-name: >-
+  ${{ inputs.candidate_pr && format('Validate PR #{0} at {1}', inputs.candidate_pr, inputs.candidate_sha) || 'Android CI' }}
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Commit dispatched by Trusted PR Merge
+        type: string
+        required: false
+      candidate_pr:
+        description: Pull request number for validation from main
+        type: string
+        required: false
+      candidate_sha:
+        description: Exact pull request commit to test
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    android-${{ github.workflow }}-${{ github.ref }}-${{
+      inputs.candidate_pr && format('pr-{0}-{1}', inputs.candidate_pr, inputs.candidate_sha) ||
+      inputs.expected_sha || (github.ref == 'refs/heads/main' && github.sha) || 'branch' }}
+  cancel-in-progress: true
+
+env:
+  TESTED_SHA: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
+  EXPECTED_MAIN_SHA: ${{ inputs.expected_sha }}
+  CANDIDATE_PR: ${{ inputs.candidate_pr }}
+  CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+
+jobs:
+  request:
+    name: Validate CI request
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Verify CI inputs
+        shell: bash
+        run: |
+          [[ "$TESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -n "$CANDIDATE_PR$CANDIDATE_SHA" ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]
+            [[ "$CANDIDATE_PR" =~ ^[1-9][0-9]*$ && "$CANDIDATE_SHA" == "$TESTED_SHA" && -z "$EXPECTED_MAIN_SHA" ]]
+          elif [[ -n "$EXPECTED_MAIN_SHA" ]]; then
+            test "$EXPECTED_MAIN_SHA" = "$GITHUB_SHA"
+          fi
+
+  build:
+    name: APK, unit tests, lint
+    needs: request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          persist-credentials: false
+      - name: Verify tested commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          if [[ -n "$EXPECTED_MAIN_SHA" ]]; then test "$TESTED_SHA" = "$EXPECTED_MAIN_SHA"; fi
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools platforms;android-37.1 build-tools;36.0.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: true
+      - name: Test automation policies
+        run: node --test .github/automation/*.test.cjs
+      - name: Build APK
+        run: ./gradlew assembleDebug
+      - name: Verify APK compatibility
+        run: .github/automation/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk dev.weatherauto.app.debug
+      - name: Verify manifest and security
+        run: python3 .github/automation/check-project.py
+      - name: Verify dependency resolution
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon :app:dependencies --configuration debugRuntimeClasspath | tee dependencies.txt
+          if grep -F ' FAILED' dependencies.txt; then exit 1; fi
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest
+      - name: Run Android Lint
+        run: ./gradlew lintDebug
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: WeatherAuto-debug-${{ github.run_id }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: android-reports
+          path: |
+            **/build/reports/lint-results-debug.*
+            **/build/reports/tests/testDebugUnitTest/
+            dependencies.txt
+
+  instrumented:
+    name: Android instrumented tests
+    needs: request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          persist-credentials: false
+      - name: Verify tested commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          if [[ -n "$EXPECTED_MAIN_SHA" ]]; then test "$TESTED_SHA" = "$EXPECTED_MAIN_SHA"; fi
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools platforms;android-37.1 build-tools;36.0.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: true
+      - name: Enable KVM permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-weather-auto-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Assemble test APKs before starting the emulator
+        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Run Android instrumented tests
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis_ps16k
+          arch: x86_64
+          profile: pixel_6
+          emulator-boot-timeout: 300
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-audio -no-boot-anim -no-metrics -memory 3072
+          script: >-
+            test "$(adb shell getconf PAGE_SIZE | tr -d '\r')" = 16384 &&
+            ./gradlew --no-daemon :app:connectedDebugAndroidTest &&
+            adb install -r app/build/outputs/apk/debug/app-debug.apk &&
+            adb shell am force-stop dev.weatherauto.app.debug &&
+            adb shell am start -W -n dev.weatherauto.app.debug/dev.weatherauto.app.MainActivity > startup-android.log &&
+            grep -q '^Status: ok' startup-android.log &&
+            cat startup-android.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: instrumented-reports
+          path: |
+            app/build/reports/androidTests/connected/
+            app/build/outputs/androidTest-results/connected/
+            startup-android.log
+
+  release:
+    name: Build and publish release
+    needs: [build, instrumented]
+    if: >-
+      github.repository == 'Butac2099/weather-auto-android' && github.ref == 'refs/heads/main' &&
+      github.event_name != 'pull_request' && !inputs.candidate_pr && !inputs.candidate_sha
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      commit_sha: ${{ github.sha }}

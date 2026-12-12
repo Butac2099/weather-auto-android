@@ -1,0 +1,201 @@
+package dev.weatherauto.app
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.http.SslError
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.webkit.WebViewFeature
+import org.json.JSONObject
+
+internal class WeatherBrowser(
+    private val context: Context,
+    private val changed: (WebView?, Boolean) -> Unit,
+    private val page: (PageSample, Long?) -> Unit,
+    private val failed: (PageProblem) -> Unit,
+    private val guard: (StopReason) -> Unit,
+) {
+    var view: WebView? = null
+        private set
+    var loading = false
+        private set
+    private var startedAt = 0L
+    private var generation = 0L
+    private var probing = false
+    private val script by lazy { context.assets.open("page-probe.js").bufferedReader().use { it.readText() } }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun open(url: String = WEATHER_URL) {
+        val browser = view ?: WebView(context).also { web ->
+            view = web
+            web.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
+                mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                setSupportMultipleWindows(false)
+            }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
+                web.settings.safeBrowsingEnabled = true
+            }
+            CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
+            web.webViewClient = client
+        }
+        beginLoad()
+        browser.loadUrl(url)
+    }
+
+    private fun beginLoad() {
+        generation++
+        probing = false
+        if (!loading) startedAt = SystemClock.elapsedRealtime()
+        loading = true
+        changed(view, true)
+    }
+
+    fun refresh() {
+        val current = view
+        if (current != null && Website.weather(current.url)) {
+            beginLoad()
+            current.reload()
+        } else {
+            open()
+        }
+    }
+
+    fun goBack(): Boolean {
+        val current = view ?: return false
+        if (!current.canGoBack()) return false
+        beginLoad()
+        current.goBack()
+        return true
+    }
+
+    private fun ended() {
+        generation++
+        probing = false
+        loading = false
+        changed(view, false)
+    }
+
+    private fun error(problem: PageProblem) {
+        ended()
+        failed(problem)
+    }
+
+    private fun blocked(reason: StopReason) {
+        view?.stopLoading()
+        ended()
+        guard(reason)
+    }
+
+    fun cancelLoad() {
+        if (loading) {
+            view?.stopLoading()
+            ended()
+        }
+    }
+
+    fun close() {
+        val old = view ?: return
+        view = null
+        ended()
+        (old.parent as? ViewGroup)?.removeView(old)
+        old.stopLoading()
+        old.destroy()
+    }
+
+    private fun parse(value: String): PageSample? = runCatching {
+        val sample = JSONObject(value)
+        PageSample(
+            poll = Poll.valueOf(sample.getString("poll")),
+            ready = sample.getBoolean("ready"),
+            visible = sample.getBoolean("visible"),
+            focused = sample.getBoolean("focused"),
+            guard = sample.optString("guard").takeUnless { sample.isNull("guard") || it.isBlank() }?.let(StopReason::valueOf),
+        )
+    }.getOrNull()
+
+    fun observe(load: Long? = null) {
+        val web = view ?: return
+        val url = web.url
+        if (probing || !Website.allowed(url)) return
+        val marker = generation
+        probing = true
+        web.evaluateJavascript(script) { result ->
+            if (view !== web || marker != generation) return@evaluateJavascript
+            probing = false
+            if (web.url != url) return@evaluateJavascript
+            val sample = parse(result)?.copy(webViewVisible = web.isShown && web.windowVisibility == View.VISIBLE)
+            if (sample != null) {
+                val reason = sample.guard
+                if (reason != null) blocked(reason)
+                else page(sample, load)
+            } else if (load != null) {
+                error(PageProblem.LOAD)
+            }
+        }
+    }
+
+    private val client = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(web: WebView, request: WebResourceRequest): Boolean =
+            request.isForMainFrame && !Website.allowed(request.url.toString())
+
+        override fun onPageStarted(web: WebView, url: String, favicon: Bitmap?) {
+            if (view !== web) return
+            if (!Website.allowed(url)) {
+                web.stopLoading()
+                ended()
+                return
+            }
+            beginLoad()
+            if (Website.login(url)) guard(StopReason.AUTH)
+        }
+
+        override fun onPageFinished(web: WebView, url: String) {
+            if (view !== web || web.url != url || !loading) return
+            val duration = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0)
+            ended()
+            CookieManager.getInstance().flush()
+            observe(duration)
+        }
+
+        override fun onReceivedHttpError(web: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+            if (view !== web || !loading || !request.isForMainFrame || !Website.allowed(request.url.toString())) return
+            val reason = Website.httpGuard(request.url.toString(), true, response.statusCode)
+            if (reason == null) error(PageProblem.HTTP) else blocked(reason)
+        }
+
+        override fun onReceivedError(web: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (view !== web || !loading || !request.isForMainFrame || !Website.allowed(request.url.toString())) return
+            error(PageProblem.NETWORK)
+        }
+
+        override fun onReceivedSslError(web: WebView, handler: SslErrorHandler, error: SslError) {
+            handler.cancel()
+            if (view === web && error.url == web.url && Website.allowed(error.url)) error(PageProblem.TLS)
+        }
+
+        override fun onRenderProcessGone(web: WebView, detail: RenderProcessGoneDetail): Boolean {
+            if (view === web) {
+                view = null
+                ended()
+                (web.parent as? ViewGroup)?.removeView(web)
+                web.destroy()
+                failed(PageProblem.RENDERER)
+            }
+            return true
+        }
+    }
+}

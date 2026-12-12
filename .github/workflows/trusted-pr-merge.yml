@@ -1,0 +1,95 @@
+name: Trusted PR Merge
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: [Android CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  validate:
+    if: >-
+      github.repository == 'Butac2099/weather-auto-android' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'pull_request_target' && github.event.pull_request.user.id == 135645620 &&
+      github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out trusted main policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/automation
+      - name: Dispatch validation against trusted CI
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { dispatchValidation } = require('./.github/automation/trusted-pr-merge.cjs');
+            await dispatchValidation(github, context, core);
+
+  merge:
+    if: >-
+      github.repository == 'Butac2099/weather-auto-android' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.display_title, 'Validate PR #')
+    concurrency:
+      group: trusted-pr-merge-main
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.merge.outputs.merge-sha }}
+    steps:
+      - name: Check out trusted main policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/automation
+      - name: Verify and merge the checked PR
+        id: merge
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { mergeIfEligible } = require('./.github/automation/trusted-pr-merge.cjs');
+            await mergeIfEligible(github, context, core);
+
+  verify-main:
+    needs: merge
+    if: needs.merge.outputs.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch Android CI for the merged commit
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          MERGED_SHA: ${{ needs.merge.outputs.sha }}
+        with:
+          script: |
+            const sha = process.env.MERGED_SHA;
+            if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error('Missing verified merge SHA');
+            await github.rest.actions.createWorkflowDispatch({
+              ...context.repo,
+              workflow_id: 'android.yml',
+              ref: 'main',
+              inputs: { expected_sha: sha }
+            });
