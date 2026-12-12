@@ -1,0 +1,115 @@
+name: Signed Android release
+
+on:
+  workflow_call:
+    inputs:
+      commit_sha:
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: weather-auto-release-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'Butac2099/weather-auto-android' && github.ref == 'refs/heads/main' && github.event.repository.private
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit_sha }}
+          persist-credentials: false
+      - name: Pin the checked commit
+        env:
+          RELEASE_SHA: ${{ inputs.commit_sha }}
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_SHA" && test "$RELEASE_SHA" = "$GITHUB_SHA"
+      - name: Verify version and publication state
+        id: plan
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          RELEASE_SHA: ${{ inputs.commit_sha }}
+        with:
+          script: |
+            const { plan } = require('./.github/automation/release.cjs');
+            const result = await plan(github, context, process.env.RELEASE_SHA);
+            core.setOutput('skip', String(result.skip));
+            core.setOutput('apk', result.version.apk);
+            if (result.skip) core.notice('This version and commit are already published.');
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.plan.outputs.skip == 'false'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        if: steps.plan.outputs.skip == 'false'
+        with:
+          packages: platform-tools platforms;android-37.1 build-tools;36.0.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        if: steps.plan.outputs.skip == 'false'
+        with:
+          cache-disabled: true
+      - name: Assemble release and verify signing certificate
+        id: build
+        if: steps.plan.outputs.skip == 'false'
+        shell: bash
+        env:
+          WEATHER_AUTO_KEYSTORE_BASE64: ${{ secrets.WEATHER_AUTO_KEYSTORE_BASE64 }}
+          WEATHER_AUTO_STORE_PASSWORD: ${{ secrets.WEATHER_AUTO_STORE_PASSWORD }}
+          WEATHER_AUTO_KEY_ALIAS: ${{ secrets.WEATHER_AUTO_KEY_ALIAS }}
+          WEATHER_AUTO_KEY_PASSWORD: ${{ secrets.WEATHER_AUTO_KEY_PASSWORD }}
+          EXPECTED_CERT: ${{ vars.WEATHER_AUTO_CERT_SHA256 }}
+          APK_NAME: ${{ steps.plan.outputs.apk }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$WEATHER_AUTO_KEYSTORE_BASE64$WEATHER_AUTO_STORE_PASSWORD$WEATHER_AUTO_KEY_ALIAS$WEATHER_AUTO_KEY_PASSWORD$EXPECTED_CERT" ]]; then
+            ./gradlew --no-daemon lintRelease assembleRelease
+            echo "::notice::Unsigned release build verified. Configure release signing before publication."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          : "${WEATHER_AUTO_KEYSTORE_BASE64:?Configure the release keystore}"
+          : "${WEATHER_AUTO_STORE_PASSWORD:?Configure the keystore password}"
+          : "${WEATHER_AUTO_KEY_ALIAS:?Configure the key alias}"
+          : "${WEATHER_AUTO_KEY_PASSWORD:?Configure the key password}"
+          : "${EXPECTED_CERT:?Pin the SHA-256 certificate fingerprint}"
+          umask 077
+          WEATHER_AUTO_KEYSTORE=$(mktemp "$RUNNER_TEMP/weather-auto-signing.XXXXXX")
+          export WEATHER_AUTO_KEYSTORE
+          trap 'rm -f "$WEATHER_AUTO_KEYSTORE"' EXIT
+          printf '%s' "$WEATHER_AUTO_KEYSTORE_BASE64" | base64 --decode > "$WEATHER_AUTO_KEYSTORE"
+          unset WEATHER_AUTO_KEYSTORE_BASE64
+          ./gradlew --no-daemon lintRelease assembleRelease
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/$APK_NAME"
+          .github/automation/verify-apk.sh "dist/$APK_NAME" dev.weatherauto.app
+          report=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "dist/$APK_NAME")
+          actual=$(printf '%s\n' "$report" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          expected=$(printf '%s' "$EXPECTED_CERT" | tr -d '[:space:]:' | tr 'A-F' 'a-f')
+          if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || "$actual" != "$expected" ]]; then
+            echo "::error::Unexpected release APK signing certificate"
+            exit 1
+          fi
+          (cd dist && sha256sum "$APK_NAME" > "$APK_NAME.sha256")
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.build.outputs.signed == 'true'
+        with:
+          name: signed-weather-auto-${{ github.run_id }}
+          path: dist/
+          if-no-files-found: error
+      - name: Publish verified APK and checksum
+        if: steps.build.outputs.signed == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          RELEASE_SHA: ${{ inputs.commit_sha }}
+        with:
+          script: |
+            const { publish } = require('./.github/automation/release.cjs');
+            await publish(github, context, process.env.RELEASE_SHA, core);
