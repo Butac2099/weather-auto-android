@@ -57,7 +57,7 @@ jobs:
           cache-disabled: true
       - name: Build unsigned release
         if: steps.plan.outputs.skip == 'false'
-        run: ./gradlew --no-daemon lintRelease assembleRelease
+        run: .github/automation/run-gradle.sh --no-daemon lintRelease assembleRelease
       - name: Sign and verify release APK
         if: steps.plan.outputs.skip == 'false'
         shell: bash

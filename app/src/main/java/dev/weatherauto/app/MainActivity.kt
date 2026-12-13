@@ -10,7 +10,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.os.SystemClock
 import android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS
 import android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
 import android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM
@@ -19,6 +18,7 @@ import android.provider.Settings.EXTRA_APP_PACKAGE
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -28,7 +28,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,6 +38,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,6 +47,18 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -69,6 +81,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -89,21 +102,43 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
-class MainActivity : ComponentActivity() {
-    private var service by mutableStateOf<WeatherService?>(null)
-    private var bound = false
+class BrowserSession(application: android.app.Application) : androidx.lifecycle.AndroidViewModel(application) {
+    internal var attached = false
+    internal var service by mutableStateOf<WeatherService?>(null)
+        private set
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             service = (binder as WeatherService.LocalBinder).service
         }
+
         override fun onServiceDisconnected(name: ComponentName) {
             service = null
         }
     }
 
+    // Keep the bound-only service alive across Activity recreation and temporary stops.
+    private val bound = application.bindService(
+        Intent(application, WeatherService::class.java), connection, Context.BIND_AUTO_CREATE,
+    )
+
+    override fun onCleared() {
+        if (bound) getApplication<android.app.Application>().unbindService(connection)
+        service = null
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+class MainActivity : ComponentActivity() {
+    internal val session by viewModels<BrowserSession>()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val processRestored = savedInstanceState != null && !session.attached
+        session.attached = true
+        if (processRestored && savedInstanceState?.getBoolean("browser_open") == true) {
+            Toast.makeText(this, R.string.session_lost, Toast.LENGTH_LONG).show()
+        }
         setContent {
             val dark = isSystemInDarkTheme()
             val colors = if (Build.VERSION.SDK_INT >= 31) {
@@ -111,22 +146,25 @@ class MainActivity : ComponentActivity() {
             } else {
                 if (dark) darkColorScheme() else lightColorScheme()
             }
-            MaterialTheme(colorScheme = colors) {
-                WeatherApp(application as WeatherApplication, service)
+            MaterialExpressiveTheme(colorScheme = colors) {
+                WeatherApp(application as WeatherApplication, session.service)
             }
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        bound = bindService(Intent(this, WeatherService::class.java), connection, Context.BIND_AUTO_CREATE)
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        val browser = session.service?.browser
+        if (hasFocus && browser?.visibleWeather == true) browser.observe()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("browser_open", session.service?.webView?.value != null)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onStop() {
-        service?.locationVisible(false)
-        service = null
-        if (bound) unbindService(connection)
-        bound = false
+        session.service?.locationVisible(false)
         super.onStop()
     }
 }
@@ -186,33 +224,21 @@ private fun WeatherApp(app: WeatherApplication, service: WeatherService?) {
         if (screen != Screen.BROWSER || service?.back() != true) navigate(Screen.HOME)
     }
     BackHandler(screen != Screen.HOME, onBack = back)
-    Scaffold(snackbarHost = { SnackbarHost(snackbar) }, contentWindowInsets = WindowInsets.safeDrawing) { inset ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(inset).imePadding()) {
-            val wide = maxWidth >= 720.dp
-            if (wide) {
-                Row(Modifier.fillMaxSize()) {
-                    Column(Modifier.weight(0.27f).verticalScroll(rememberScrollState()).padding(16.dp)) {
-                        Navigation(screen, ::navigate)
-                    }
-                    Column(Modifier.weight(0.73f).fillMaxSize().padding(horizontal = 16.dp)) {
-                        Content(screen, state, reason, service, app, back, { export.launch("weather-auto-journal.csv") }) {
-                            if (Build.VERSION.SDK_INT >= 33 &&
-                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                            ) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            else startMonitor()
-                        }
-                    }
-                }
-            } else {
-                Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-                    Navigation(screen, ::navigate)
-                    HorizontalDivider()
-                    Content(screen, state, reason, service, app, back, { export.launch("weather-auto-journal.csv") }) {
-                        if (Build.VERSION.SDK_INT >= 33 &&
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                        ) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        else startMonitor()
-                    }
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = { Navigation(screen, ::navigate) },
+        contentWindowInsets = WindowInsets.safeDrawing,
+    ) { inset ->
+        androidx.compose.foundation.layout.Box(
+            Modifier.fillMaxSize().padding(inset).imePadding(), contentAlignment = Alignment.TopCenter,
+        ) {
+            val max = if (screen == Screen.HOME || screen == Screen.BROWSER) 1120.dp else 760.dp
+            Column(Modifier.widthIn(max = max).fillMaxSize().padding(horizontal = 16.dp)) {
+                Content(screen, state, reason, service, app, back, { export.launch("weather-auto-journal.csv") }) {
+                    if (Build.VERSION.SDK_INT >= 33 &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    else startMonitor()
                 }
             }
         }
@@ -221,10 +247,20 @@ private fun WeatherApp(app: WeatherApplication, service: WeatherService?) {
 
 @Composable
 private fun Navigation(screen: Screen, navigate: (Screen) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    NavigationBar {
         Screen.entries.forEach { destination ->
-            FilterChip(selected = destination == screen, onClick = { navigate(destination) },
-                label = { Text(stringResource(destination.title)) })
+            val icon = when (destination) {
+                Screen.HOME -> R.drawable.ic_home
+                Screen.BROWSER -> R.drawable.ic_browser
+                Screen.JOURNAL -> R.drawable.ic_journal
+                Screen.SETTINGS -> R.drawable.ic_settings
+            }
+            NavigationBarItem(
+                selected = destination == screen,
+                onClick = { navigate(destination) },
+                icon = { Icon(painterResource(icon), contentDescription = null) },
+                label = { Text(stringResource(destination.title)) },
+            )
         }
     }
 }
@@ -261,45 +297,105 @@ private fun Dashboard(
     journal: Journal, state: MonitorState, reason: StopReason?, ready: Boolean, start: () -> Unit, stop: () -> Unit,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var tick by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var day by remember { mutableStateOf(LocalDate.now()) }
-    LaunchedEffect(lifecycle, state.since) {
+    LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                tick = SystemClock.elapsedRealtime()
                 day = LocalDate.now()
-                delay(if (state.since != null) 1000 else 60_000)
+                delay(60_000)
             }
         }
     }
-    val counts = remember(day, journal) { journal.counts(day.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()) }
-        .collectAsStateWithLifecycle(initialValue = DailyCounts(0, 0, 0)).value
+    val counts by remember(day, journal) {
+        journal.counts(day.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli())
+    }.collectAsStateWithLifecycle(initialValue = DailyCounts())
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Heading(R.string.app_name)
-        Text(stringResource(R.string.version, BuildConfig.VERSION_NAME))
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(if (state.since == null) R.string.monitor_off else R.string.monitor_running),
-                    style = MaterialTheme.typography.titleLarge)
-                val remaining = state.deadline?.let { ((it.elapsed - tick + 999) / 1000).coerceAtLeast(0) }
-                if (remaining != null) Text(stringResource(R.string.countdown, remaining / 60, remaining % 60))
-                else Text(stringResource(R.string.no_countdown))
-                val running = state.since?.let { ((tick - it) / 1000).coerceAtLeast(0) } ?: 0
-                Text(stringResource(R.string.uptime, running / 3600, running / 60 % 60))
-                if (state.since != null) {
-                    Text(stringResource(if (state.online) R.string.online else R.string.offline))
-                    state.alarmMode?.let { Text(stringResource(it.label())) }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val controls: @Composable () -> Unit = {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(36.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(if (state.since == null) R.string.monitor_off else R.string.monitor_running),
+                            style = MaterialTheme.typography.titleMedium)
+                        Countdown(state.deadline)
+                        if (state.since != null) {
+                            Text(stringResource(if (state.online) R.string.online else R.string.offline))
+                            state.alarmMode?.let { Text(stringResource(it.label())) }
+                        }
+                        Button(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                            enabled = ready && !state.clearingSession,
+                            onClick = if (state.since == null) start else stop,
+                        ) { Text(stringResource(if (state.since == null) R.string.start else R.string.stop)) }
+                    }
                 }
-                Button(enabled = ready && !state.clearingSession, onClick = if (state.since == null) start else stop) {
-                    Text(stringResource(if (state.since == null) R.string.start else R.string.stop))
+            }
+            if (maxWidth >= 660.dp) {
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Column(Modifier.weight(1f)) { controls() }
+                    Column(Modifier.weight(1f)) { Statistics(counts) }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    controls()
+                    Statistics(counts)
                 }
             }
         }
-        Text(stringResource(R.string.today, counts.checks, counts.polls, counts.errors))
-        val protected = reason != null && reason !in setOf(StopReason.USER, StopReason.INTERRUPTED, StopReason.START_FAILED, StopReason.SCHEDULER_FAILED)
-        Text(stringResource(if (protected && state.since == null) R.string.protection_stopped else R.string.protection_ready))
-        if (reason != null) Text(stringResource(R.string.last_stop, stringResource(reason.label())))
+        if (reason != null && state.since == null) {
+            Text(stringResource(R.string.last_stop, stringResource(reason.label())),
+                color = if (reason == StopReason.USER) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+        }
     }
+}
+
+@Composable
+private fun Countdown(deadline: Deadline?) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var remaining by remember(deadline) { mutableLongStateOf(deadline?.remainingSeconds() ?: 0) }
+    LaunchedEffect(lifecycle, deadline) {
+        if (deadline != null) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            do {
+                remaining = deadline.remainingSeconds()
+                delay(1000)
+            } while (remaining > 0)
+        }
+    }
+    Text(if (deadline == null) "—:—" else stringResource(R.string.timer, remaining / 60, remaining % 60),
+        style = MaterialTheme.typography.displayLarge, fontWeight = FontWeight.Bold)
+    Text(stringResource(if (deadline == null) R.string.no_countdown else R.string.next_check))
+}
+
+@Composable
+private fun Statistics(counts: DailyCounts) {
+    Text(stringResource(R.string.day_summary), style = MaterialTheme.typography.titleMedium)
+    val metrics = listOf(R.string.checks to counts.checks, R.string.polls to counts.polls,
+        R.string.confirmations to counts.confirmations, R.string.errors to counts.errors)
+    metrics.chunked(2).forEach { pair ->
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            pair.forEach { (label, amount) ->
+                val colors = MaterialTheme.colorScheme
+                val tint = when (label) {
+                    R.string.errors -> if (amount > 0) colors.errorContainer else colors.surfaceContainerHigh
+                    R.string.confirmations -> colors.tertiaryContainer
+                    else -> colors.secondaryContainer
+                }
+                Card(Modifier.weight(1f), shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = tint)) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(amount.toString(), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                        Text(stringResource(label), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+    }
+    counts.lastCheck?.let { Text(stringResource(R.string.last_check, formatTime(it)), Modifier.padding(top = 12.dp)) }
 }
 
 @Composable
@@ -311,8 +407,7 @@ private fun BrowserScreen(service: WeatherService?, state: MonitorState, back: (
     }
     LocationPrompt(service)
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Heading(R.string.browser)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = back) { Text(stringResource(R.string.back)) }
             OutlinedButton(enabled = service != null && !state.loading && !state.clearingSession,
                 onClick = { service?.let { if (view == null) it.openWeather() else it.refreshPage() } }) {
@@ -321,13 +416,18 @@ private fun BrowserScreen(service: WeatherService?, state: MonitorState, back: (
             OutlinedButton(enabled = service != null && !state.loading && !state.clearingSession,
                 onClick = { service?.signIn() }) { Text(stringResource(R.string.sign_in)) }
         }
-        Text(stringResource(if (state.authRequired) R.string.auth_required else R.string.auth_unknown))
+        if (state.authRequired || view == null) {
+            Text(stringResource(if (state.authRequired) R.string.auth_required else R.string.auth_unknown))
+        }
         if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         state.problem?.let { Text(stringResource(it.label()), color = MaterialTheme.colorScheme.error) }
         state.pageGuard?.takeUnless { it == StopReason.AUTH }?.let {
             Text(stringResource(it.label()), color = MaterialTheme.colorScheme.error)
         }
         state.sample?.let { Text(stringResource(it.poll.label())) }
+        if (service != null && state.canAttest) {
+            Button(onClick = service::attestCurrentWeather) { Text(stringResource(R.string.match_now)) }
+        }
         AndroidView(
             factory = { FrameLayout(it) }, modifier = Modifier.weight(1f).fillMaxWidth(),
             onRelease = { it.removeAllViews() },
@@ -338,6 +438,11 @@ private fun BrowserScreen(service: WeatherService?, state: MonitorState, back: (
                     (view.parent as? ViewGroup)?.removeView(view)
                     container.removeAllViews()
                     container.addView(view, FrameLayout.LayoutParams(-1, -1))
+                    // Preserve focus and the live form when moving an ID page to a new Activity.
+                    if (!Website.loginPage(view.url)) {
+                        view.requestFocus()
+                        view.post { if (service.browser.visibleWeather) service.browser.observe() }
+                    }
                 }
             },
         )
@@ -387,11 +492,12 @@ private fun JournalScreen(journal: Journal, export: () -> Unit) {
         all.filter { it.time >= cutoff && (filter == null || it.level == filter) }
     }
     Column(Modifier.fillMaxSize()) {
-        Heading(R.string.journal)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             (listOf(null) + Level.entries).forEach { level ->
                 FilterChip(filter == level, { filter = level }, { Text(stringResource(level?.label() ?: R.string.all)) })
             }
+        }
+        Row {
             TextButton(onClick = export) { Text(stringResource(R.string.export)) }
             TextButton(onClick = { confirm = true }, enabled = all.isNotEmpty()) { Text(stringResource(R.string.clear)) }
         }
@@ -427,9 +533,10 @@ private fun JournalScreen(journal: Journal, export: () -> Unit) {
             }
         }
     }
+    val app = LocalContext.current.applicationContext as WeatherApplication
     if (confirm) Confirm(R.string.confirm_clear, cancel = { confirm = false }) {
         confirm = false
-        scope.launch { journal.clear() }
+        scope.launch { journal.clear(); app.widgets.update() }
     }
 }
 
@@ -447,8 +554,19 @@ private fun SettingsScreen(service: WeatherService?, state: MonitorState, export
         }
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Heading(R.string.settings)
-        Text(stringResource(R.string.interval))
+        Text(stringResource(R.string.interval), style = MaterialTheme.typography.titleLarge)
+        val settings = (context.applicationContext as WeatherApplication).settings
+        val answerTitle = stringResource(R.string.auto_answer)
+        val enabled by settings.autoAnswer.collectAsStateWithLifecycle(initialValue = false)
+        val scope = rememberCoroutineScope()
+        Card {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(answerTitle, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Switch(checked = enabled, onCheckedChange = { scope.launch { settings.setAutoAnswer(it) } },
+                    modifier = Modifier.semantics { contentDescription = answerTitle })
+            }
+            Text(stringResource(R.string.answer_help), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
+        }
         Text(stringResource(R.string.background_info))
         OutlinedButton(onClick = {
             context.startActivity(Intent(ACTION_APP_NOTIFICATION_SETTINGS).putExtra(EXTRA_APP_PACKAGE, context.packageName))

@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Weather Auto</string>
-    <string name="dashboard">Обзор</string>
+    <string name="dashboard">Главная</string>
     <string name="browser">Браузер</string>
     <string name="journal">Журнал</string>
     <string name="settings">Настройки</string>
@@ -14,12 +14,7 @@
     <string name="alert_channel">Срабатывание защиты</string>
     <string name="open_app">Открыть</string>
     <string name="protection_notification">Weather Auto остановило наблюдение</string>
-    <string name="countdown">До плановой проверки %1$d:%2$02d</string>
     <string name="no_countdown">Проверка не запланирована</string>
-    <string name="uptime">Время работы %1$d ч %2$d мин</string>
-    <string name="today">Сегодня · Проверки: %1$d · Опросы: %2$d · Ошибки: %3$d</string>
-    <string name="protection_stopped">Защита остановила обновления. Перед запуском проверьте причину.</string>
-    <string name="protection_ready">Защита включена</string>
     <string name="last_stop">Последняя остановка: %1$s</string>
     <string name="back">Назад</string>
     <string name="open_weather">Открыть Яндекс Погоду</string>
@@ -120,4 +115,28 @@
     <string name="load_cancelled">Загрузка WebView отменена</string>
     <string name="load_no_wake_lock">Проверка пропущена: WakeLock недоступен</string>
     <string name="system_settings_failed">Настройки Android недоступны</string>
+    <string name="location_click">Нажата кнопка геолокации</string>
+    <string name="location_ok">Сайт сообщил об определении местоположения</string>
+    <string name="location_failed">Сайт не смог определить местоположение</string>
+    <string name="location_denied">Запрос геолокации отклонён или отменён</string>
+    <string name="location_unknown">Результат геолокации неизвестен</string>
+    <string name="attested">Пользователь сверил погоду с прогнозом</string>
+    <string name="answer_click">Нажато «Да»</string>
+    <string name="confirmed">Сайт подтвердил ответ на опрос</string>
+    <string name="answer_failed">Подтверждение ответа не получено</string>
+    <string name="auto_answer">Автоответ «Да»</string>
+    <string name="answer_help">Сравните прогноз с погодой за окном. Если они совпадают, нажмите «Сейчас погода совпадает» в браузере для текущего опроса. Приложение один раз нажмёт «Да» и проверит появление «Спасибо!». Во время наблюдения можно заранее сверить распознанный прогноз. Это действует для одного опроса на той же странице до 10 минут, пока прогноз совпадает.</string>
+    <string name="match_now">Сейчас погода совпадает</string>
+    <string name="day_summary">Сегодня</string>
+    <string name="timer">%1$02d:%2$02d</string>
+    <string name="next_check">До следующей проверки</string>
+    <string name="last_check">Последняя проверка · %1$s</string>
+    <string name="checks">Проверки</string>
+    <string name="polls">Опросы</string>
+    <string name="confirmations">Подтверждения</string>
+    <string name="errors">Ошибки</string>
+    <string name="widget_small">Weather Auto · Таймер</string>
+    <string name="widget_large">Weather Auto · Сегодня</string>
+    <string name="widget_counts">Проверки %1$d · Опросы %2$d\nОтветы %3$d · Ошибки %4$d</string>
+    <string name="session_lost">Процесс браузера перезапущен. Откройте Погоду и проверьте вход.</string>
 </resources>

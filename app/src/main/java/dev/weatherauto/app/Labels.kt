@@ -36,6 +36,15 @@ internal fun Level.label(): Int = when (this) {
 }
 
 internal fun EventKind.label(): Int = when (this) {
+    EventKind.LOCATION_CLICK -> R.string.location_click
+    EventKind.LOCATION_OK -> R.string.location_ok
+    EventKind.LOCATION_FAILED -> R.string.location_failed
+    EventKind.LOCATION_DENIED -> R.string.location_denied
+    EventKind.LOCATION_UNKNOWN -> R.string.location_unknown
+    EventKind.ATTESTED -> R.string.attested
+    EventKind.ANSWER_CLICK -> R.string.answer_click
+    EventKind.CONFIRMED -> R.string.confirmed
+    EventKind.ANSWER_FAILED -> R.string.answer_failed
     EventKind.START -> R.string.event_start
     EventKind.STOP -> R.string.event_stop
     EventKind.PLANNED -> R.string.event_planned

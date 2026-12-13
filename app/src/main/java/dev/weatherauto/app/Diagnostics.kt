@@ -12,6 +12,8 @@ internal enum class PageProblem { NETWORK, LOAD, HTTP, TIMEOUT, RENDERER, TLS }
 internal enum class Poll { ABSENT, FOUND, THANKS }
 internal enum class Level { INFO, WARNING, ERROR }
 internal enum class EventKind {
+    LOCATION_CLICK, LOCATION_OK, LOCATION_FAILED, LOCATION_DENIED, LOCATION_UNKNOWN,
+    ATTESTED, ANSWER_CLICK, CONFIRMED, ANSWER_FAILED,
     START, STOP, PLANNED, CHECK, PAGE, OFFLINE, ERROR, DELAY, PROTECTION, CONNECTED, DISCONNECTED, SESSION_CLEARED, BUSY,
 }
 
@@ -22,6 +24,9 @@ internal data class PageSample(
     val webViewVisible: Boolean = false,
     val focused: Boolean = false,
     val guard: StopReason? = null,
+    val eligible: Boolean = false,
+    val canObserve: Boolean = false,
+    val matches: Boolean = false,
 )
 
 internal object Website {
@@ -53,6 +58,11 @@ internal object Website {
         if (host !in setOf("pogoda.yandex.ru", "weather.yandex.ru") && route !in setOf("pogoda", "weather")) return null
         return "https://$host"
     }
+
+    fun origin(url: String?): String? = parse(url)?.let { weatherOrigin("https://" + it.host, url) }
+
+    // Intermediate ID challenges do not necessarily use an /auth path.
+    fun loginPage(url: String?): Boolean = login(url) || parse(url)?.host?.lowercase() in loginHosts
 
     fun login(url: String?): Boolean = parse(url)?.let {
         val path = it.path.orEmpty()
