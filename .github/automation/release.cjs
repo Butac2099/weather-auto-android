@@ -48,7 +48,8 @@ function decideRelease(releases, version, sha, tagSha) {
 }
 
 async function plan(github, context, sha) {
-  if (context.ref !== 'refs/heads/main' || context.sha !== sha || !SHA.test(sha)) {
+  if (context.repo.owner !== 'Butac2099' || context.repo.repo !== 'weather-auto-android' ||
+      context.ref !== 'refs/heads/main' || context.sha !== sha || !SHA.test(sha)) {
     throw new Error('Expected the immutable commit from a successful main CI run.');
   }
   const repo = context.repo;
@@ -67,8 +68,6 @@ async function plan(github, context, sha) {
 }
 
 async function publish(github, context, sha, core) {
-  const { data: repository } = await github.rest.repos.get(context.repo);
-  if (!repository.private) throw new Error('Release requires a private repository.');
   const { version, tagSha, skip, existing } = await plan(github, context, sha);
   if (skip) return core.notice('This commit already has the published release ' + version.tag + '.');
   const repo = context.repo;

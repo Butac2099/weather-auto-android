@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   release:
-    if: github.repository == 'Butac2099/weather-auto-android' && github.ref == 'refs/heads/main' && github.event.repository.private
+    if: github.repository == 'Butac2099/weather-auto-android' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: release
     timeout-minutes: 25
