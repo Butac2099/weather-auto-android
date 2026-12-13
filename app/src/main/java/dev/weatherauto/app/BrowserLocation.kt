@@ -32,6 +32,7 @@ internal class BrowserLocation(
     private val scope: CoroutineScope,
     private val settings: Settings,
     private val document: () -> String?,
+    private val onDecision: (Boolean) -> Unit = {},
     private val access: () -> LocationAccess = { LocationAccess.read(context) },
 ) {
     private data class Pending(val id: String, val rawOrigin: String, val origin: String, val callback: GeolocationPermissions.Callback)
@@ -103,6 +104,7 @@ internal class BrowserLocation(
         pending = null
         display.value = null
         val valid = visible && Website.weatherOrigin(request.rawOrigin, document()) == request.origin
+        onDecision(allow && valid)
         request.callback.invoke(request.rawOrigin, allow && valid, false)
     }
 }

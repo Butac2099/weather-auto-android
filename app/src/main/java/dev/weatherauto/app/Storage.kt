@@ -50,7 +50,13 @@ internal data class JournalEvent(
     val loadResult: LoadResult? = null,
 )
 
-internal data class DailyCounts(val checks: Int, val polls: Int, val errors: Int)
+internal data class DailyCounts(
+    val checks: Int = 0,
+    val polls: Int = 0,
+    val errors: Int = 0,
+    val confirmations: Int = 0,
+    val lastCheck: Long? = null,
+)
 
 @Dao
 internal abstract class Journal {
@@ -63,7 +69,9 @@ internal abstract class Journal {
     @Query("""
         SELECT COUNT(CASE WHEN kind = 'CHECK' THEN 1 END) AS checks,
             COUNT(CASE WHEN kind = 'PAGE' AND poll = 'FOUND' THEN 1 END) AS polls,
-            COUNT(CASE WHEN kind = 'ERROR' THEN 1 END) AS errors
+            COUNT(CASE WHEN kind IN ('ERROR','ANSWER_FAILED','LOCATION_FAILED') THEN 1 END) AS errors,
+            COUNT(CASE WHEN kind = 'CONFIRMED' THEN 1 END) AS confirmations,
+            MAX(CASE WHEN kind = 'CHECK' THEN actual END) AS lastCheck
         FROM events WHERE time >= :start
     """)
     abstract fun counts(start: Long): Flow<DailyCounts>
@@ -110,6 +118,13 @@ internal class Settings(context: Context) {
     private val lastStop = stringPreferencesKey("last_stop")
     private val screen = stringPreferencesKey("screen")
 
+    private val answerKey = booleanPreferencesKey("auto_answer")
+    val autoAnswer = store.data.map { it[answerKey] == true }
+
+    suspend fun setAutoAnswer(enabled: Boolean) {
+        store.edit { it[answerKey] = enabled }
+    }
+
     val stopReason = store.data.map { state -> state[lastStop]?.let { runCatching { StopReason.valueOf(it) }.getOrNull() } }
 
     private val locationPrefix = "weather_geolocation_"
@@ -151,6 +166,7 @@ class WeatherApplication : Application() {
     private val database by lazy { Room.databaseBuilder(this, WeatherDatabase::class.java, "weather-journal.db")
         .addMigrations(JOURNAL_MIGRATION_1_2).build() }
     internal val journal by lazy { database.journal() }
+    internal val widgets by lazy { WeatherWidgets(this) }
     internal val settings by lazy { Settings(this) }
 }
 

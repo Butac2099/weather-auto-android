@@ -36,6 +36,15 @@ internal class WeatherBrowser(
     private var generation = 0L
     private var probing = false
     private var locationVisible = false
+    val manualPage get() = view != null && Website.origin(view?.url) == null
+    val visibleWeather get() = locationVisible && view?.isShown == true && Website.origin(view?.url) != null && !loading
+    val canTryLocation get() = visibleWeather && !locationAttempted && view?.hasWindowFocus() == true
+    private var locationAttempted = false
+    private val callbacks = android.os.Handler(android.os.Looper.getMainLooper())
+
+    fun allowLocationAttempt() {
+        locationAttempted = false
+    }
 
     fun setLocationVisible(visible: Boolean) {
         locationVisible = visible
@@ -45,6 +54,7 @@ internal class WeatherBrowser(
 
     private val chrome = object : WebChromeClient() {
         override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
+            if (Website.weatherOrigin(origin, view?.url) != null) locationAttempted = true
             location.request(origin, callback)
         }
 
@@ -55,25 +65,28 @@ internal class WeatherBrowser(
     private val script by lazy { context.assets.open("page-probe.js").bufferedReader().use { it.readText() } }
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun open(url: String = WEATHER_URL) {
-        val browser = view ?: WebView(context).also { web ->
-            view = web
-            web.settings.apply {
-                javaScriptEnabled = true
-                setGeolocationEnabled(locationVisible)
-                domStorageEnabled = true
-                allowFileAccess = false
-                allowContentAccess = false
-                mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                setSupportMultipleWindows(false)
-            }
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
-                web.settings.safeBrowsingEnabled = true
-            }
-            CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
-            web.webViewClient = client
-            web.webChromeClient = chrome
+    fun ensureView(): WebView = view ?: WebView(context).also { web ->
+        web.isSaveEnabled = false
+        view = web
+        web.settings.apply {
+            javaScriptEnabled = true
+            setGeolocationEnabled(locationVisible)
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            setSupportMultipleWindows(false)
         }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
+            web.settings.safeBrowsingEnabled = true
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
+        web.webViewClient = client
+        web.webChromeClient = chrome
+    }
+
+    fun open(url: String = WEATHER_URL) {
+        val browser = ensureView()
         beginLoad()
         browser.loadUrl(url)
     }
@@ -132,6 +145,7 @@ internal class WeatherBrowser(
 
     fun close() {
         location.cancel()
+        callbacks.removeCallbacksAndMessages(null)
         val old = view ?: return
         view = null
         ended()
@@ -143,6 +157,9 @@ internal class WeatherBrowser(
     private fun parse(value: String): PageSample? = runCatching {
         val sample = JSONObject(value)
         PageSample(
+            eligible = sample.optBoolean("eligible"),
+            canObserve = sample.optBoolean("canObserve"),
+            matches = sample.optBoolean("matches"),
             poll = Poll.valueOf(sample.getString("poll")),
             ready = sample.getBoolean("ready"),
             visible = sample.getBoolean("visible"),
@@ -150,6 +167,34 @@ internal class WeatherBrowser(
             guard = sample.optString("guard").takeUnless { sample.isNull("guard") || it.isBlank() }?.let(StopReason::valueOf),
         )
     }.getOrNull()
+
+    fun act(action: String, result: (String) -> Unit) {
+        val web = view ?: return result("skipped")
+        if (!visibleWeather || !web.hasWindowFocus()) return result("skipped")
+        if (action == "locate") {
+            if (locationAttempted) return result("skipped")
+            locationAttempted = true
+        }
+        val marker = generation
+        val url = web.url
+        val command = script.trimEnd().removeSuffix("()") + "(" + JSONObject.quote(action) + ")"
+        var completed = false
+        val timeout = Runnable {
+            completed = true
+            result("timeout")
+        }
+        callbacks.postDelayed(timeout, 3000)
+        web.evaluateJavascript(command) { raw ->
+            if (completed) return@evaluateJavascript
+            callbacks.removeCallbacks(timeout)
+            if (view !== web || marker != generation || web.url != url) return@evaluateJavascript result("changed")
+            val reply = runCatching { JSONObject(raw) }.getOrNull()
+            val reason = reply?.optString("guard")?.let { name -> StopReason.entries.find { it.name == name } }
+            if (reason == StopReason.AUTH) guard(reason)
+            else if (reason != null) blocked(reason)
+            result(reply?.optString("action") ?: "failed")
+        }
+    }
 
     fun observe(load: Long? = null) {
         val web = view ?: return
@@ -164,7 +209,8 @@ internal class WeatherBrowser(
             val sample = parse(result)?.copy(webViewVisible = web.isShown && web.windowVisibility == View.VISIBLE)
             if (sample != null) {
                 val reason = sample.guard
-                if (reason != null) blocked(reason)
+                if (reason == StopReason.AUTH) guard(reason)
+                else if (reason != null) blocked(reason)
                 else page(sample, load)
             } else if (load != null) {
                 error(PageProblem.LOAD)

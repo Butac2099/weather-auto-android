@@ -89,6 +89,107 @@ class WeatherInstrumentedTest {
         }
     }
 
+    @Test fun unfinishedLoginSurvivesRotationRecreationAndTemporaryBackground() {
+        val scenario = compose.activityRule.scenario
+        compose.onNodeWithText(title(R.string.browser)).performClick()
+        compose.waitUntil(10_000) { compose.activity.session.service != null }
+        lateinit var original: WebView
+        scenario.onActivity { activity ->
+            original = checkNotNull(activity.session.service).browser.ensureView()
+            original.settings.blockNetworkLoads = true
+            original.loadDataWithBaseURL(
+                "https://passport.yandex.ru/auth", "<input id='step'>",
+                "text/html", "UTF-8", null,
+            )
+        }
+        compose.waitUntil(10_000) {
+            var ready = false
+            scenario.onActivity { ready = original.progress == 100 && original.url == "https://passport.yandex.ru/auth" }
+            ready
+        }
+        val typed = CountDownLatch(1)
+        scenario.onActivity {
+            original.evaluateJavascript(
+                "document.querySelector('#step').value='unfinished';history.pushState({},'', '#next')",
+            ) { typed.countDown() }
+        }
+        assertTrue(typed.await(5, TimeUnit.SECONDS))
+        scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        compose.waitForIdle()
+        scenario.recreate()
+        scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        val checked = CountDownLatch(1)
+        val value = AtomicReference<String>()
+        scenario.onActivity {
+            val browser = checkNotNull(it.session.service).browser
+            assertSame(original, browser.view)
+            assertTrue(browser.manualPage)
+            assertTrue(original.canGoBack())
+            original.evaluateJavascript("document.querySelector('#step').value") { result ->
+                value.set(result)
+                checked.countDown()
+            }
+        }
+        assertTrue(checked.await(5, TimeUnit.SECONDS))
+        assertEquals("\"unfinished\"", value.get())
+        scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Test fun forecastObservationAllowsOneMatchingPollAndRequiresFreshThanks() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val probe = instrumentation.targetContext.assets.open("page-probe.js").bufferedReader().use { it.readText().trim() }
+        val html = instrumentation.context.assets.open("auto-poll.html").bufferedReader().use { it.readText() }
+        val loaded = CountDownLatch(1)
+        lateinit var web: WebView
+        compose.activityRule.scenario.onActivity { activity ->
+            web = WebView(activity)
+            web.settings.javaScriptEnabled = true
+            web.settings.blockNetworkLoads = true
+            activity.addContentView(web, android.view.ViewGroup.LayoutParams(-1, -1))
+            web.requestFocus()
+            web.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String) { loaded.countDown() }
+            }
+            web.loadDataWithBaseURL(WEATHER_URL, html, "text/html", "UTF-8", null)
+        }
+        fun evaluate(code: String): String {
+            val result = AtomicReference<String>()
+            val done = CountDownLatch(1)
+            instrumentation.runOnMainSync {
+                web.evaluateJavascript(code) {
+                    result.set(it)
+                    done.countDown()
+                }
+            }
+            assertTrue(done.await(5, TimeUnit.SECONDS))
+            return result.get()
+        }
+        fun action(name: String) = JSONObject(evaluate(probe.removeSuffix("()") + "('$name')")).getString("action")
+        try {
+            assertTrue(loaded.await(10, TimeUnit.SECONDS))
+            assertTrue(JSONObject(evaluate(probe)).getBoolean("canObserve"))
+            assertEquals("armed", action("attest"))
+            evaluate("document.querySelector('section').hidden = false")
+            assertTrue(JSONObject(evaluate(probe)).getBoolean("eligible"))
+            evaluate("document.querySelector('.weather-now').innerText = 'Snow'")
+            assertEquals("skipped", action("auto"))
+            evaluate("document.querySelector('.weather-now').innerText = 'Rain'")
+            assertEquals("clicked", action("auto"))
+            assertEquals("pending", action("result"))
+            assertEquals("skipped", action("auto"))
+            assertEquals("1", evaluate("window.clicks"))
+            evaluate("document.querySelector('section').innerHTML = '<p>Спасибо!</p>'")
+            assertEquals("confirmed", action("result"))
+        } finally {
+            instrumentation.runOnMainSync {
+                (web.parent as? android.view.ViewGroup)?.removeView(web)
+                web.destroy()
+            }
+        }
+    }
+
     @Test fun readOnlyPageProbeUsesRealWebViewAndLocalFixtures() {
         assertEquals("FOUND", inspect("poll.html").getString("poll"))
         assertEquals("THANKS", inspect("thanks.html").getString("poll"))

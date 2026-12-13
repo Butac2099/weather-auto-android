@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Weather Auto</string>
-    <string name="dashboard">Overview</string>
+    <string name="dashboard">Home</string>
     <string name="browser">Browser</string>
     <string name="journal">Journal</string>
     <string name="settings">Settings</string>
@@ -14,12 +14,7 @@
     <string name="alert_channel">Protection alerts</string>
     <string name="open_app">Open app</string>
     <string name="protection_notification">Weather Auto stopped monitoring</string>
-    <string name="countdown">Next scheduled check in %1$d:%2$02d</string>
     <string name="no_countdown">No scheduled check</string>
-    <string name="uptime">Uptime %1$d h %2$d min</string>
-    <string name="today">Today · Checks: %1$d · Polls: %2$d · Errors: %3$d</string>
-    <string name="protection_stopped">Protection stopped updates. Review the reason before restarting.</string>
-    <string name="protection_ready">Protection is enabled</string>
     <string name="last_stop">Last stop: %1$s</string>
     <string name="back">Back</string>
     <string name="open_weather">Open Yandex Weather</string>
@@ -120,4 +115,28 @@
     <string name="load_cancelled">WebView load cancelled</string>
     <string name="load_no_wake_lock">Check skipped: no WakeLock</string>
     <string name="system_settings_failed">Android settings unavailable</string>
+    <string name="location_click">Location button pressed</string>
+    <string name="location_ok">Site reported location found</string>
+    <string name="location_failed">Site could not determine location</string>
+    <string name="location_denied">Location request denied or cancelled</string>
+    <string name="location_unknown">Location result unknown</string>
+    <string name="attested">User verified current conditions</string>
+    <string name="answer_click">Yes pressed</string>
+    <string name="confirmed">Poll acknowledged by the site</string>
+    <string name="answer_failed">No verified poll acknowledgement</string>
+    <string name="auto_answer">Automatic Yes</string>
+    <string name="answer_help">Check the current forecast against the weather outside. For each matching poll, tap “Weather matches now”. Weather Auto will press Yes once and check for a thank-you message. During monitoring you can also verify the displayed forecast ahead of a poll. This applies once on the same page for up to 10 minutes while the forecast matches.</string>
+    <string name="match_now">Weather matches now</string>
+    <string name="day_summary">Today</string>
+    <string name="timer">%1$02d:%2$02d</string>
+    <string name="next_check">Until the next check</string>
+    <string name="last_check">Last check · %1$s</string>
+    <string name="checks">Checks</string>
+    <string name="polls">Polls</string>
+    <string name="confirmations">Confirmed</string>
+    <string name="errors">Errors</string>
+    <string name="widget_small">Weather Auto · Timer</string>
+    <string name="widget_large">Weather Auto · Today</string>
+    <string name="widget_counts">Checks %1$d · Polls %2$d\nConfirmed %3$d · Errors %4$d</string>
+    <string name="session_lost">Browser process restarted. Reopen Weather and check your sign-in.</string>
 </resources>
