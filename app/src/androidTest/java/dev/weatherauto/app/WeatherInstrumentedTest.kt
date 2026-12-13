@@ -2,11 +2,15 @@ package dev.weatherauto.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.os.Build
+import android.view.KeyEvent
 import android.view.View
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import androidx.lifecycle.Lifecycle
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.ui.test.assertIsDisplayed
@@ -125,10 +129,27 @@ class WeatherInstrumentedTest {
             return result.get()
         }
 
-        fun loadStep(url: String, html: String, element: String) {
-            scenario.onActivity {
-                original.loadDataWithBaseURL(url, html, "text/html", "UTF-8", url)
+        val pages = mapOf(
+            startUrl to "<a id='start' href='$loginUrl'>Continue</a>",
+            loginUrl to "<input id='step'>",
+        )
+        val appClient = compose.runOnUiThread { original.webViewClient }
+        val fixtureClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(web: WebView, request: WebResourceRequest): WebResourceResponse {
+                val html = pages[request.url.toString()].orEmpty()
+                return WebResourceResponse("text/html", "UTF-8", html.byteInputStream())
             }
+
+            override fun shouldOverrideUrlLoading(web: WebView, request: WebResourceRequest) =
+                appClient.shouldOverrideUrlLoading(web, request)
+
+            override fun onPageStarted(web: WebView, url: String, favicon: Bitmap?) =
+                appClient.onPageStarted(web, url, favicon)
+
+            override fun onPageFinished(web: WebView, url: String) = appClient.onPageFinished(web, url)
+        }
+
+        fun awaitStep(url: String, element: String) {
             compose.waitUntil("Login fixture committed: $element", 10_000) {
                 var ready = false
                 scenario.onActivity {
@@ -138,70 +159,77 @@ class WeatherInstrumentedTest {
             }
         }
 
-        // Two committed documents create native WebView history. A script-only
-        // pushState without a user gesture can be skipped by Chromium's back button.
-        loadStep(startUrl, "<p id='start'>Start</p>", "start")
-        loadStep(loginUrl, "<input id='step'>", "step")
-        compose.waitUntil("Native back entry for the first login page", 10_000) {
-            var ready = false
-            scenario.onActivity {
-                val history = original.copyBackForwardList()
-                ready = original.canGoBack() && history.currentIndex > 0 &&
-                    history.getItemAtIndex(history.currentIndex - 1).url == startUrl
-            }
-            ready
-        }
-        assertEquals("true", evaluate("""
-            (() => {
-                const field = document.getElementById('step');
-                field.value = 'unfinished';
-                window.originalField = field;
-                history.replaceState({step: 2}, '', '#next');
-                return location.hash === '#next';
-            })()
-        """.trimIndent()))
-
-        fun checkLogin(stage: String) {
-            compose.waitUntil("Browser attached $stage", 10_000) {
-                var attached = false
-                scenario.onActivity { activity ->
-                    assertSame(stage, session, activity.session)
-                    assertSame(stage, service, activity.session.service)
-                    assertSame(stage, original, service.browser.view)
-                    attached = original.isAttachedToWindow && original.isShown
-                }
-                attached
-            }
-            scenario.onActivity {
-                assertTrue(stage, service.browser.manualPage)
-                assertTrue(stage, original.canGoBack())
-                val history = original.copyBackForwardList()
-                assertEquals(stage, startUrl, history.getItemAtIndex(history.currentIndex - 1).url)
-                assertEquals(stage, loginUrl, original.url?.substringBefore('#'))
-            }
-            assertEquals(stage, "\"#next\"", evaluate("location.hash"))
-            assertEquals(stage, "2", evaluate("history.state.step"))
-            assertEquals(stage, "true", evaluate("window.originalField === document.getElementById('step')"))
-            assertEquals(stage, "\"unfinished\"", evaluate("document.getElementById('step').value"))
-        }
-
-        fun rotate(request: Int, expected: Int, stage: String) {
-            scenario.onActivity { it.requestedOrientation = request }
-            compose.waitUntil(stage, 10_000) {
-                var applied = false
-                scenario.onActivity { applied = it.resources.configuration.orientation == expected }
-                applied
-            }
-            checkLogin(stage)
-        }
-
-        checkLogin("before rotation")
-        scenario.onActivity {
-            service.openWeather()
-            service.browser.refresh()
-            assertFalse("A retained login must not trigger navigation", service.browser.loading)
-        }
         try {
+            // loadDataWithBaseURL supplies a virtual history URL. Navigate ordinary
+            // URLs served from memory so Back traverses the two fixture documents.
+            scenario.onActivity {
+                original.webViewClient = fixtureClient
+                original.loadUrl(startUrl)
+            }
+            awaitStep(startUrl, "start")
+            scenario.onActivity { assertTrue(original.requestFocus()) }
+            assertEquals("true", evaluate("document.getElementById('start').focus(); document.activeElement.id === 'start'"))
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+            awaitStep(loginUrl, "step")
+            compose.waitUntil("Native back entry for the first login page", 10_000) {
+                var ready = false
+                scenario.onActivity {
+                    val history = original.copyBackForwardList()
+                    ready = original.canGoBack() && history.currentIndex > 0 &&
+                        history.getItemAtIndex(history.currentIndex - 1).url == startUrl
+                }
+                ready
+            }
+            assertEquals("true", evaluate("""
+                (() => {
+                    const field = document.getElementById('step');
+                    field.value = 'unfinished';
+                    window.originalField = field;
+                    history.replaceState({step: 2}, '', '#next');
+                    return location.hash === '#next';
+                })()
+            """.trimIndent()))
+
+            fun checkLogin(stage: String) {
+                compose.waitUntil("Browser attached $stage", 10_000) {
+                    var attached = false
+                    scenario.onActivity { activity ->
+                        assertSame(stage, session, activity.session)
+                        assertSame(stage, service, activity.session.service)
+                        assertSame(stage, original, service.browser.view)
+                        attached = original.isAttachedToWindow && original.isShown
+                    }
+                    attached
+                }
+                scenario.onActivity {
+                    assertTrue(stage, service.browser.manualPage)
+                    assertTrue(stage, original.canGoBack())
+                    val history = original.copyBackForwardList()
+                    assertEquals(stage, startUrl, history.getItemAtIndex(history.currentIndex - 1).url)
+                    assertEquals(stage, loginUrl, original.url?.substringBefore('#'))
+                }
+                assertEquals(stage, "\"#next\"", evaluate("location.hash"))
+                assertEquals(stage, "2", evaluate("history.state.step"))
+                assertEquals(stage, "true", evaluate("window.originalField === document.getElementById('step')"))
+                assertEquals(stage, "\"unfinished\"", evaluate("document.getElementById('step').value"))
+            }
+
+            fun rotate(request: Int, expected: Int, stage: String) {
+                scenario.onActivity { it.requestedOrientation = request }
+                compose.waitUntil(stage, 10_000) {
+                    var applied = false
+                    scenario.onActivity { applied = it.resources.configuration.orientation == expected }
+                    applied
+                }
+                checkLogin(stage)
+            }
+
+            checkLogin("before rotation")
+            scenario.onActivity {
+                service.openWeather()
+                service.browser.refresh()
+                assertFalse("A retained login must not trigger navigation", service.browser.loading)
+            }
             rotate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, Configuration.ORIENTATION_PORTRAIT, "initial portrait")
             rotate(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_LANDSCAPE, "after landscape")
             rotate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, Configuration.ORIENTATION_PORTRAIT, "back to portrait")
@@ -217,7 +245,10 @@ class WeatherInstrumentedTest {
             }
             scenario.onActivity { assertEquals(startUrl, original.url) }
         } finally {
-            scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+            scenario.onActivity {
+                original.webViewClient = appClient
+                it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
         }
     }
 
