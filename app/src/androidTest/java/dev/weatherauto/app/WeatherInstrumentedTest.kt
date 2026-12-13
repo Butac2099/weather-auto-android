@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.os.Build
 import android.view.View
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import androidx.lifecycle.Lifecycle
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.ui.test.assertIsDisplayed
@@ -92,48 +94,90 @@ class WeatherInstrumentedTest {
     @Test fun unfinishedLoginSurvivesRotationRecreationAndTemporaryBackground() {
         val scenario = compose.activityRule.scenario
         compose.onNodeWithText(title(R.string.browser)).performClick()
-        compose.waitUntil(10_000) { compose.activity.session.service != null }
+        compose.waitUntil("Browser service bound", 10_000) {
+            var bound = false
+            scenario.onActivity { bound = it.session.service != null }
+            bound
+        }
+
+        val loginUrl = "https://passport.yandex.ru/auth"
+        lateinit var session: BrowserSession
+        lateinit var service: WeatherService
         lateinit var original: WebView
         scenario.onActivity { activity ->
-            original = checkNotNull(activity.session.service).browser.ensureView()
+            session = activity.session
+            service = checkNotNull(session.service)
+            original = service.browser.ensureView()
             original.settings.blockNetworkLoads = true
+            // A null history URL defaults to about:blank, outside the browser allowlist.
             original.loadDataWithBaseURL(
-                "https://passport.yandex.ru/auth", "<input id='step'>",
-                "text/html", "UTF-8", null,
+                loginUrl, "<input id='step'>", "text/html", "UTF-8", loginUrl,
             )
         }
-        compose.waitUntil(10_000) {
-            var ready = false
-            scenario.onActivity { ready = original.progress == 100 && original.url == "https://passport.yandex.ru/auth" }
-            ready
-        }
-        val typed = CountDownLatch(1)
-        scenario.onActivity {
-            original.evaluateJavascript(
-                "document.querySelector('#step').value='unfinished';history.pushState({},'', '#next')",
-            ) { typed.countDown() }
-        }
-        assertTrue(typed.await(5, TimeUnit.SECONDS))
-        scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
-        compose.waitForIdle()
-        scenario.recreate()
-        scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
-        scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
-        val checked = CountDownLatch(1)
-        val value = AtomicReference<String>()
-        scenario.onActivity {
-            val browser = checkNotNull(it.session.service).browser
-            assertSame(original, browser.view)
-            assertTrue(browser.manualPage)
-            assertTrue(original.canGoBack())
-            original.evaluateJavascript("document.querySelector('#step').value") { result ->
-                value.set(result)
-                checked.countDown()
+
+        fun evaluate(script: String): String {
+            val result = AtomicReference<String>()
+            val done = CountDownLatch(1)
+            scenario.onActivity {
+                original.evaluateJavascript(script) { value ->
+                    result.set(value)
+                    done.countDown()
+                }
             }
+            assertTrue("Login fixture did not respond", done.await(5, TimeUnit.SECONDS))
+            return result.get()
         }
-        assertTrue(checked.await(5, TimeUnit.SECONDS))
-        assertEquals("\"unfinished\"", value.get())
-        scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+
+        compose.waitUntil("Login form DOM ready", 10_000) {
+            evaluate("document.readyState === 'complete' && !!document.querySelector('#step')") == "true"
+        }
+        scenario.onActivity {
+            assertEquals(loginUrl, original.url)
+            assertTrue(service.browser.manualPage)
+        }
+        assertEquals("true", evaluate("""
+            (() => {
+                document.querySelector('#step').value = 'unfinished';
+                history.pushState({}, '', '#next');
+                return location.hash === '#next';
+            })()
+        """.trimIndent()))
+
+        fun checkLogin(stage: String) {
+            compose.waitUntil("Browser attached $stage", 10_000) {
+                var attached = false
+                scenario.onActivity { activity ->
+                    assertSame(stage, session, activity.session)
+                    assertSame(stage, service, activity.session.service)
+                    assertSame(stage, original, service.browser.view)
+                    attached = original.isAttachedToWindow && original.isShown
+                }
+                attached
+            }
+            scenario.onActivity {
+                assertTrue(stage, service.browser.manualPage)
+                assertTrue(stage, original.canGoBack())
+            }
+            assertEquals(stage, "\"#next\"", evaluate("location.hash"))
+            assertEquals(stage, "\"unfinished\"", evaluate("document.querySelector('#step').value"))
+        }
+
+        checkLogin("before rotation")
+        try {
+            scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+            compose.waitUntil("Landscape configuration applied", 10_000) {
+                compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            }
+            checkLogin("after rotation")
+            scenario.recreate()
+            checkLogin("after recreation")
+            scenario.moveToState(Lifecycle.State.CREATED)
+            scenario.onActivity { assertSame(original, it.session.service?.browser?.view) }
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            checkLogin("after returning from background")
+        } finally {
+            scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
