@@ -1,9 +1,6 @@
 name: Trusted PR Merge
 
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
   workflow_run:
     workflows: [Android CI]
     types: [completed]
@@ -14,8 +11,9 @@ jobs:
   validate:
     if: >-
       github.repository == 'Butac2099/weather-auto-android' && github.ref == 'refs/heads/main' &&
-      github.event_name == 'pull_request_target' && github.event.pull_request.user.id == 135645620 &&
-      github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+      github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

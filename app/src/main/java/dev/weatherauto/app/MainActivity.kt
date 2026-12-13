@@ -6,11 +6,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
 import android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS
+import android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+import android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM
+import android.widget.Toast
 import android.provider.Settings.EXTRA_APP_PACKAGE
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -72,6 +76,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -118,6 +123,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        service?.locationVisible(false)
         service = null
         if (bound) unbindService(connection)
         bound = false
@@ -280,14 +286,17 @@ private fun Dashboard(
                 else Text(stringResource(R.string.no_countdown))
                 val running = state.since?.let { ((tick - it) / 1000).coerceAtLeast(0) } ?: 0
                 Text(stringResource(R.string.uptime, running / 3600, running / 60 % 60))
-                if (state.since != null) Text(stringResource(if (state.online) R.string.online else R.string.offline))
+                if (state.since != null) {
+                    Text(stringResource(if (state.online) R.string.online else R.string.offline))
+                    state.alarmMode?.let { Text(stringResource(it.label())) }
+                }
                 Button(enabled = ready && !state.clearingSession, onClick = if (state.since == null) start else stop) {
                     Text(stringResource(if (state.since == null) R.string.start else R.string.stop))
                 }
             }
         }
         Text(stringResource(R.string.today, counts.checks, counts.polls, counts.errors))
-        val protected = reason != null && reason !in setOf(StopReason.USER, StopReason.INTERRUPTED, StopReason.START_FAILED)
+        val protected = reason != null && reason !in setOf(StopReason.USER, StopReason.INTERRUPTED, StopReason.START_FAILED, StopReason.SCHEDULER_FAILED)
         Text(stringResource(if (protected && state.since == null) R.string.protection_stopped else R.string.protection_ready))
         if (reason != null) Text(stringResource(R.string.last_stop, stringResource(reason.label())))
     }
@@ -296,6 +305,11 @@ private fun Dashboard(
 @Composable
 private fun BrowserScreen(service: WeatherService?, state: MonitorState, back: () -> Unit) {
     val view = service?.webView?.collectAsStateWithLifecycle()?.value
+    LifecycleStartEffect(service) {
+        service?.locationVisible(true)
+        onStopOrDispose { service?.locationVisible(false) }
+    }
+    LocationPrompt(service)
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Heading(R.string.browser)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -324,6 +338,38 @@ private fun BrowserScreen(service: WeatherService?, state: MonitorState, back: (
                     (view.parent as? ViewGroup)?.removeView(view)
                     container.removeAllViews()
                     container.addView(view, FrameLayout.LayoutParams(-1, -1))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun LocationPrompt(service: WeatherService?) {
+    val provider = service ?: return
+    val prompt = provider.locationPrompt.collectAsStateWithLifecycle().value
+    var requesting by rememberSaveable { mutableStateOf<String?>(null) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        requesting?.let { provider.locationPermissionResult(it) }
+        requesting = null
+    }
+    if (prompt != null) {
+        AlertDialog(
+            onDismissRequest = { provider.cancelLocationRequest() },
+            text = {
+                Text(stringResource(if (prompt.askWebsiteConsent) R.string.location_consent else R.string.location_system, prompt.origin))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    provider.decideLocation(prompt.id, true) {
+                        requesting = prompt.id
+                        permission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                    }
+                }) { Text(stringResource(R.string.location_allow)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { provider.decideLocation(prompt.id, false) {} }) {
+                    Text(stringResource(R.string.location_deny))
                 }
             },
         )
@@ -368,6 +414,14 @@ private fun JournalScreen(journal: Journal, export: () -> Unit) {
                     event.webViewVisible?.let { Text(stringResource(if (it) R.string.webview_visible else R.string.webview_hidden)) }
                     event.focused?.let { Text(stringResource(if (it) R.string.page_focused else R.string.page_blurred)) }
                     event.poll?.let { Text(stringResource(it.label())) }
+                    event.doze?.let { Text(stringResource(if (it) R.string.doze_on else R.string.doze_off)) }
+                    event.powerSave?.let { Text(stringResource(if (it) R.string.save_on else R.string.save_off)) }
+                    event.screenOn?.let { Text(stringResource(if (it) R.string.screen_on else R.string.screen_off)) }
+                    event.locationAccess?.let { Text(stringResource(it.label())) }
+                    event.alarmMode?.let { Text(stringResource(it.label())) }
+                    event.wakeLockMs?.let { Text(stringResource(R.string.wake_time, it)) }
+                    event.batteryPercent?.let { Text(stringResource(R.string.battery_percent, it)) }
+                    event.loadResult?.let { Text(stringResource(it.label())) }
                 }
                 HorizontalDivider()
             }
@@ -383,6 +437,15 @@ private fun JournalScreen(journal: Journal, export: () -> Unit) {
 private fun SettingsScreen(service: WeatherService?, state: MonitorState, export: () -> Unit) {
     val context = LocalContext.current
     var confirm by rememberSaveable { mutableStateOf(false) }
+    val settingsError = stringResource(R.string.system_settings_failed)
+    fun systemSettings(action: String) {
+        val intent = Intent(action, Uri.fromParts("package", context.packageName, null))
+        try {
+            context.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(context, settingsError, Toast.LENGTH_SHORT).show()
+        }
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Heading(R.string.settings)
         Text(stringResource(R.string.interval))
@@ -390,6 +453,17 @@ private fun SettingsScreen(service: WeatherService?, state: MonitorState, export
         OutlinedButton(onClick = {
             context.startActivity(Intent(ACTION_APP_NOTIFICATION_SETTINGS).putExtra(EXTRA_APP_PACKAGE, context.packageName))
         }) { Text(stringResource(R.string.notifications)) }
+        if (Build.VERSION.SDK_INT >= 31) {
+            OutlinedButton(onClick = { systemSettings(ACTION_REQUEST_SCHEDULE_EXACT_ALARM) }) {
+                Text(stringResource(R.string.alarm_settings))
+            }
+        }
+        OutlinedButton(onClick = { systemSettings(ACTION_APPLICATION_DETAILS_SETTINGS) }) {
+            Text(stringResource(R.string.location_settings))
+        }
+        OutlinedButton(onClick = { service?.clearLocationChoices() }, enabled = service != null) {
+            Text(stringResource(R.string.location_reset))
+        }
         OutlinedButton(onClick = export) { Text(stringResource(R.string.export)) }
         OutlinedButton(enabled = service != null && !state.clearingSession, onClick = { confirm = true }) {
             Text(stringResource(R.string.clear_session))

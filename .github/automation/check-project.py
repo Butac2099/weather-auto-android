@@ -7,6 +7,10 @@ android = "{http://schemas.android.com/apk/res/android}"
 root = ET.parse("app/src/main/AndroidManifest.xml").getroot()
 permissions = {entry.get(android + "name") for entry in root.findall("uses-permission")}
 expected = {
+    "android.permission.WAKE_LOCK",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
     "android.permission.INTERNET",
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.POST_NOTIFICATIONS",

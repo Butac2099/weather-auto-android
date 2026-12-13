@@ -48,7 +48,8 @@ function decideRelease(releases, version, sha, tagSha) {
 }
 
 async function plan(github, context, sha) {
-  if (context.ref !== 'refs/heads/main' || context.sha !== sha || !SHA.test(sha)) {
+  if (context.repo.owner !== 'Butac2099' || context.repo.repo !== 'weather-auto-android' ||
+      context.ref !== 'refs/heads/main' || context.sha !== sha || !SHA.test(sha)) {
     throw new Error('Expected the immutable commit from a successful main CI run.');
   }
   const repo = context.repo;
@@ -67,8 +68,6 @@ async function plan(github, context, sha) {
 }
 
 async function publish(github, context, sha, core) {
-  const { data: repository } = await github.rest.repos.get(context.repo);
-  if (!repository.private) throw new Error('Release requires a private repository.');
   const { version, tagSha, skip, existing } = await plan(github, context, sha);
   if (skip) return core.notice('This commit already has the published release ' + version.tag + '.');
   const repo = context.repo;
@@ -88,7 +87,9 @@ async function publish(github, context, sha, core) {
     draft: true, prerelease: version.prerelease,
     body: version.notes + '\n\n' +
       '[Commit](https://github.com/' + repo.owner + '/' + repo.repo + '/commit/' + sha + ') · ' +
-      '[Android CI](https://github.com/' + repo.owner + '/' + repo.repo + '/actions/runs/' + context.runId + ')\n\n' +
+      '[Проверки Android CI](https://github.com/' + repo.owner + '/' + repo.repo + '/actions/runs/' + context.runId + ')\n\n' +
+      'Обязательные проверки прошли на итоговом коммите: unit-тесты, Android Lint, манифест, зависимости, ' +
+      'проверки APK и инструментальные тесты на 16-КиБ эмуляторе.\n\n' +
       releaseMarker(sha, version.code),
   })).data;
   for (const asset of assets) {
@@ -105,6 +106,8 @@ async function publish(github, context, sha, core) {
     });
     if (uploaded.state !== 'uploaded' || uploaded.digest !== asset.digest) throw new Error('GitHub did not verify the asset digest.');
   }
+  const { data: { object: latest } } = await github.rest.git.getRef({ ...repo, ref: 'heads/main' });
+  if (latest.sha !== sha) throw new Error('Main moved during upload. The release remains a draft.');
   const { data: published } = await github.rest.repos.updateRelease({
     ...repo, release_id: release.id, draft: false, prerelease: version.prerelease,
   });

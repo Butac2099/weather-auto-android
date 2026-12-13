@@ -1,20 +1,13 @@
 package dev.weatherauto.app
 
 import java.net.URI
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-
 internal const val WEATHER_URL = "https://yandex.ru/pogoda/"
 internal const val INTERVAL_MS = 10 * 60 * 1000L
 internal const val DAY_MS = 24 * 60 * 60 * 1000L
 internal const val RETENTION_MS = 7 * DAY_MS
 internal const val SUSPENSION_THRESHOLD_MS = 30_000L
 
-internal enum class StopReason { USER, INTERRUPTED, CAPTCHA, AUTH, RESTRICTED, HTTP_401, HTTP_403, HTTP_429, REPEATED, START_FAILED }
+internal enum class StopReason { USER, INTERRUPTED, CAPTCHA, AUTH, RESTRICTED, HTTP_401, HTTP_403, HTTP_429, REPEATED, START_FAILED, SCHEDULER_FAILED }
 internal enum class PageProblem { NETWORK, LOAD, HTTP, TIMEOUT, RENDERER, TLS }
 internal enum class Poll { ABSENT, FOUND, THANKS }
 internal enum class Level { INFO, WARNING, ERROR }
@@ -49,6 +42,18 @@ internal object Website {
                 it.path.split('/').any { part -> part == "pogoda" || part == "weather" })
     } == true
 
+    fun weatherOrigin(origin: String, document: String?): String? {
+        if (!weather(document)) return null
+        val request = parse(origin) ?: return null
+        val top = parse(document) ?: return null
+        if (!request.path.isNullOrEmpty() && request.path != "/") return null
+        if (request.rawQuery != null || request.rawFragment != null || !request.host.equals(top.host, true)) return null
+        val host = request.host.lowercase(java.util.Locale.ROOT)
+        val route = top.normalize().path.trimStart('/').substringBefore('/')
+        if (host !in setOf("pogoda.yandex.ru", "weather.yandex.ru") && route !in setOf("pogoda", "weather")) return null
+        return "https://$host"
+    }
+
     fun login(url: String?): Boolean = parse(url)?.let {
         val path = it.path.orEmpty()
         (it.host.lowercase() in loginHosts || it.host.lowercase() in weatherHosts) &&
@@ -82,33 +87,11 @@ internal class Protection {
 internal data class Deadline(val wall: Long, val elapsed: Long) {
     companion object {
         fun next(wall: Long, elapsed: Long, interval: Long) = Deadline(wall + interval, elapsed + interval)
-    }
-}
 
-internal class RefreshCycle(
-    private val scope: CoroutineScope,
-    private val wallTime: () -> Long,
-    private val elapsedTime: () -> Long,
-    private val interval: Long = INTERVAL_MS,
-) {
-    private var job: Job? = null
-
-    fun start(onPlan: suspend (Deadline) -> Unit, onDue: suspend (Deadline, Long) -> Unit): Boolean {
-        if (job?.isActive == true) return false
-        job = scope.launch(start = CoroutineStart.LAZY) {
-            while (isActive) {
-                val deadline = Deadline.next(wallTime(), elapsedTime(), interval)
-                onPlan(deadline)
-                delay((deadline.elapsed - elapsedTime()).coerceAtLeast(0))
-                onDue(deadline, (elapsedTime() - deadline.elapsed).coerceAtLeast(0))
-            }
-        }.also { it.start() }
-        return true
-    }
-
-    fun stop() {
-        job?.cancel()
-        job = null
+        fun afterDelivery(delivered: Deadline?, now: Deadline, interval: Long): Deadline {
+            val base = delivered?.takeIf { it.elapsed + interval > now.elapsed } ?: now
+            return next(base.wall, base.elapsed, interval)
+        }
     }
 }
 

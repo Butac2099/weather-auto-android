@@ -48,6 +48,7 @@ jobs:
       - name: Verify CI inputs
         shell: bash
         run: |
+          set -euo pipefail
           [[ "$TESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
           if [[ -n "$CANDIDATE_PR$CANDIDATE_SHA" ]]; then
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]
@@ -56,9 +57,46 @@ jobs:
             test "$EXPECTED_MAIN_SHA" = "$GITHUB_SHA"
           fi
 
+  policy:
+    name: Check candidate workflow policy
+    needs: request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out candidate configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          path: candidate
+          persist-credentials: false
+      - name: Check out trusted CI contract
+        if: inputs.candidate_pr != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: policy
+          persist-credentials: false
+          sparse-checkout: .github/automation
+      - name: Verify candidate CI contract
+        env:
+          CONTRACT_ROOT: ${{ inputs.candidate_pr && 'policy' || 'candidate' }}
+        run: |
+          test "$(git -C candidate rev-parse HEAD)" = "$TESTED_SHA"
+          if [[ "$CONTRACT_ROOT" == policy ]]; then
+            test "$(git -C policy rev-parse HEAD)" = "$GITHUB_SHA"
+          fi
+          if ! /usr/bin/python3 -c 'import yaml'; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
+          /usr/bin/python3 "$CONTRACT_ROOT/.github/automation/check-workflows.py" candidate
+          WEATHER_CI_FIXTURE_ROOT="$PWD/candidate" /usr/bin/python3 "$CONTRACT_ROOT/.github/automation/test-workflows.py"
+
   build:
     name: APK, unit tests, lint
-    needs: request
+    needs: [request, policy]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -84,7 +122,7 @@ jobs:
       - name: Test automation policies
         run: node --test .github/automation/*.test.cjs
       - name: Build APK
-        run: ./gradlew assembleDebug
+        run: .github/automation/run-gradle.sh assembleDebug
       - name: Verify APK compatibility
         run: .github/automation/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk dev.weatherauto.app.debug
       - name: Verify manifest and security
@@ -114,7 +152,7 @@ jobs:
 
   instrumented:
     name: Android instrumented tests
-    needs: request
+    needs: [request, policy]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -143,7 +181,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Assemble test APKs before starting the emulator
-        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+        run: .github/automation/run-gradle.sh --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Run Android instrumented tests
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
