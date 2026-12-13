@@ -24,15 +24,13 @@ function fixture() {
     steps: steps.map((name) => ({ name, status: 'completed', conclusion: 'success' })),
   }));
   const listJobs = () => ({ data: jobs });
-  const listFiles = () => ({ data: [] });
   const data = {
-    ci, pr, jobs, files: [], dispatchCalls: [], mergeCalls: [], output: {}, notes: [], failures: [],
+    ci, pr, jobs, dispatchCalls: [], mergeCalls: [], output: {}, notes: [], failures: [],
     relation: { status: 'ahead', behind_by: 0, merge_base_commit: { sha: base } },
     parents: [{ sha: base }, { sha: head }], mergedTree: tree,
   };
   const github = {
     paginate: async (route, input) => {
-      if (route === listFiles) return data.files;
       assert.equal(route, listJobs);
       assert.equal(input.attempt_number, 2);
       return data.jobs;
@@ -48,7 +46,6 @@ function fixture() {
         createWorkflowDispatch: async (args) => { data.dispatchCalls.push(args); },
       },
       pulls: {
-        listFiles,
         get: async () => ({ data: data.pr }),
         merge: async (args) => {
           data.mergeCalls.push(args);
@@ -113,7 +110,7 @@ for (const [name, modify] of rejectedDispatches) {
   });
 }
 
-test('merges a verified application-only candidate when GitHub allows it', async () => {
+test('merges the verified owner candidate without excluding workflows or automation', async () => {
   const f = fixture();
   await f.run();
   assert.deepEqual(f.mergeCalls, [{
@@ -124,9 +121,10 @@ test('merges a verified application-only candidate when GitHub allows it', async
 });
 
 const negative = [
-  ['workflow changes', (f) => { f.files.push({ filename: '.github/workflows/android.yml' }); }],
-  ['renamed policy', (f) => { f.files.push({ filename: 'docs/old.yml', previous_filename: '.github/workflows/android.yml' }); }],
-  ['unbounded GitHub file listing', (f) => { f.files.push(...Array(3000).fill({ filename: 'README.md' })); }],
+  ['missing trusted policy job', (f) => { f.jobs.splice(f.jobs.findIndex(j => j.name === 'Check candidate workflow policy'), 1); }],
+  ['skipped trusted checkout', (f) => {
+    f.jobs.find(j => j.name === 'Check candidate workflow policy').steps[1].conclusion = 'skipped';
+  }],
   ['closed PR', (f) => { f.pr.state = 'closed'; }],
   ['draft', (f) => { f.pr.draft = true; }],
   ['wrong target', (f) => { f.pr.base.ref = 'other'; }],
@@ -148,15 +146,15 @@ const negative = [
   ['mismatched run and event identity', (f) => { f.ci.id = 23; }],
   ['mismatched candidate bound to the run', (f) => { f.ci.display_title = 'Validate PR #8 at ' + merged; }],
   ['malformed validation title', (f) => { f.context.payload.workflow_run.display_title += ' trailing'; }],
-  ['failed input verification', (f) => { f.jobs[0].steps[0].conclusion = 'failure'; }],
-  ['failed checkout', (f) => { f.jobs[1].steps[0].conclusion = 'failure'; }],
-  ['missing unit test step', (f) => { f.jobs[1].steps = f.jobs[1].steps.filter((s) => s.name !== 'Run unit tests'); }],
-  ['missing APK build', (f) => { f.jobs[1].steps = f.jobs[1].steps.filter((s) => s.name !== 'Build APK'); }],
-  ['failed Lint', (f) => { f.jobs[1].steps.find((s) => s.name === 'Run Android Lint').conclusion = 'failure'; }],
-  ['skipped instrumentation', (f) => { f.jobs[2].conclusion = 'skipped'; }],
+  ['failed input verification', (f) => { f.jobs.find(j => j.name === 'Validate CI request').steps[0].conclusion = 'failure'; }],
+  ['failed checkout', (f) => { f.jobs.find(j => j.name === 'APK, unit tests, lint').steps[0].conclusion = 'failure'; }],
+  ['missing unit test step', (f) => { f.jobs.find(j => j.name === 'APK, unit tests, lint').steps = f.jobs.find(j => j.name === 'APK, unit tests, lint').steps.filter((s) => s.name !== 'Run unit tests'); }],
+  ['missing APK build', (f) => { f.jobs.find(j => j.name === 'APK, unit tests, lint').steps = f.jobs.find(j => j.name === 'APK, unit tests, lint').steps.filter((s) => s.name !== 'Build APK'); }],
+  ['failed Lint', (f) => { f.jobs.find(j => j.name === 'APK, unit tests, lint').steps.find((s) => s.name === 'Run Android Lint').conclusion = 'failure'; }],
+  ['skipped instrumentation', (f) => { f.jobs.find(j => j.name === 'Android instrumented tests').conclusion = 'skipped'; }],
   ['missing instrumentation job', (f) => { f.jobs.pop(); }],
-  ['required job belongs to a different workflow commit', (f) => { f.jobs[1].head_sha = merged; }],
-  ['duplicate required job', (f) => { f.jobs.push(f.jobs[1]); }],
+  ['required job belongs to a different workflow commit', (f) => { f.jobs.find(j => j.name === 'APK, unit tests, lint').head_sha = merged; }],
+  ['duplicate required job', (f) => { f.jobs.push(f.jobs.find(j => j.name === 'APK, unit tests, lint')); }],
   ['pending rerun', (f) => { f.ci.run_attempt = 3; f.ci.status = 'in_progress'; }],
   ['branch behind main', (f) => { f.relation.behind_by = 1; }],
   ['main changes during the final check', (f) => {

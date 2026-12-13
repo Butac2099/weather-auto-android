@@ -4,6 +4,7 @@ const SHA = /^[a-f0-9]{40}$/;
 const VALIDATION_TITLE = /^Validate PR #([1-9][0-9]*) at ([a-f0-9]{40})$/;
 const REQUIRED_JOBS = {
   'Validate CI request': ['Verify CI inputs'],
+  'Check candidate workflow policy': ['Check out candidate configuration', 'Check out trusted CI contract', 'Verify candidate CI contract'],
   'APK, unit tests, lint': [
     'Check out tested commit', 'Verify tested commit', 'Build APK', 'Verify APK compatibility', 'Verify manifest and security', 'Verify dependency resolution',
     'Run unit tests', 'Run Android Lint', 'Test automation policies',
@@ -116,13 +117,6 @@ async function mergeIfEligible(github, context, core) {
     }
     if (relation.status !== 'ahead' || relation.behind_by !== 0 || relation.merge_base_commit?.sha !== base) {
       return core.notice('The checked PR head does not include current main.');
-    }
-
-    phase = 'check changes to trusted workflow and build entry points';
-    const files = await github.paginate(pulls.listFiles, { ...prRequest, per_page: 100 });
-    const guarded = /^(?:\.github\/|gradle\/wrapper\/|gradlew(?:\.bat)?$)/;
-    if (files.length >= 3000 || files.some((file) => guarded.test(file.filename) || guarded.test(file.previous_filename ?? ''))) {
-      return core.notice('Changes to CI policy or the Gradle wrapper require owner review and manual merge.');
     }
 
     phase = 'read the verified candidate tree';

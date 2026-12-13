@@ -88,7 +88,9 @@ async function publish(github, context, sha, core) {
     draft: true, prerelease: version.prerelease,
     body: version.notes + '\n\n' +
       '[Commit](https://github.com/' + repo.owner + '/' + repo.repo + '/commit/' + sha + ') · ' +
-      '[Android CI](https://github.com/' + repo.owner + '/' + repo.repo + '/actions/runs/' + context.runId + ')\n\n' +
+      '[Проверки Android CI](https://github.com/' + repo.owner + '/' + repo.repo + '/actions/runs/' + context.runId + ')\n\n' +
+      'Обязательные проверки прошли на итоговом коммите: unit-тесты, Android Lint, манифест, зависимости, ' +
+      'проверки APK и инструментальные тесты на 16-КиБ эмуляторе.\n\n' +
       releaseMarker(sha, version.code),
   })).data;
   for (const asset of assets) {
@@ -105,6 +107,8 @@ async function publish(github, context, sha, core) {
     });
     if (uploaded.state !== 'uploaded' || uploaded.digest !== asset.digest) throw new Error('GitHub did not verify the asset digest.');
   }
+  const { data: { object: latest } } = await github.rest.git.getRef({ ...repo, ref: 'heads/main' });
+  if (latest.sha !== sha) throw new Error('Main moved during upload. The release remains a draft.');
   const { data: published } = await github.rest.repos.updateRelease({
     ...repo, release_id: release.id, draft: false, prerelease: version.prerelease,
   });
