@@ -33,23 +33,40 @@ function eligibleSource(pr, repoId) {
 
 async function dispatchValidation(github, context, core) {
   const repoId = trustedRepository(context);
-  const candidate = context.payload.pull_request;
-  if (repoId === null || !candidate || !Number.isSafeInteger(candidate.number)
-      || candidate.number < 1 || !eligibleSource(candidate, repoId)) {
-    return core.notice('Only eligible owner pull requests can request trusted validation.');
+  const event = context.payload.workflow_run;
+  if (repoId === null || !succeeded(event) || event.event !== 'pull_request'
+      || event.head_repository?.id !== repoId || event.repository?.id !== repoId
+      || !Number.isSafeInteger(event.id) || !SHA.test(event.head_sha ?? '')
+      || typeof event.head_branch !== 'string' || event.head_branch === 'main') {
+    return core.notice('Expected a successful same-repository PR run.');
   }
 
   const repo = context.repo;
-  const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number: candidate.number });
-  if (!eligibleSource(pr, repoId) || pr.head.sha !== candidate.head.sha) {
-    return core.notice('The pull request changed before validation could be dispatched.');
+  const { actions, pulls } = github.rest;
+  const [{ data: workflow }, { data: run }] = await Promise.all([
+    actions.getWorkflow({ ...repo, workflow_id: 'android.yml' }),
+    actions.getWorkflowRun({ ...repo, run_id: event.id }),
+  ]);
+  if (!succeeded(run) || run.id !== event.id || run.workflow_id !== workflow.id
+      || run.event !== 'pull_request' || run.run_attempt !== event.run_attempt
+      || run.head_sha !== event.head_sha || run.head_branch !== event.head_branch
+      || run.repository?.id !== repoId || run.head_repository?.id !== repoId) {
+    return core.notice('The PR run does not match the Android CI event.');
+  }
+  const { data: candidates } = await pulls.list({
+    ...repo, state: 'open', base: 'main', head: `Butac2099:${run.head_branch}`, per_page: 2,
+  });
+  const [pr, ...others] = candidates;
+  if (!pr || others.length || !eligibleSource(pr, repoId) || !Number.isSafeInteger(pr.number)
+      || pr.number < 1 || pr.head.sha !== run.head_sha || pr.base.sha !== context.sha) {
+    return core.notice('No current owner PR matches the checked HEAD and main.');
   }
 
-  await github.rest.actions.createWorkflowDispatch({
+  await actions.createWorkflowDispatch({
     ...repo, workflow_id: 'android.yml', ref: 'main',
-    inputs: { candidate_pr: String(candidate.number), candidate_sha: pr.head.sha },
+    inputs: { candidate_pr: String(pr.number), candidate_sha: pr.head.sha },
   });
-  core.notice('Requested trusted validation of PR #' + candidate.number + ' at ' + pr.head.sha + '.');
+  core.notice('Requested trusted validation of PR #' + pr.number + ' at ' + pr.head.sha + '.');
 }
 
 function verifiedRun(run, event, repoId, workflowId, base) {

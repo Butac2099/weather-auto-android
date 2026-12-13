@@ -122,7 +122,7 @@ jobs:
       - name: Test automation policies
         run: node --test .github/automation/*.test.cjs
       - name: Build APK
-        run: ./gradlew assembleDebug
+        run: .github/automation/run-gradle.sh assembleDebug
       - name: Verify APK compatibility
         run: .github/automation/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk dev.weatherauto.app.debug
       - name: Verify manifest and security
@@ -181,7 +181,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Assemble test APKs before starting the emulator
-        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+        run: .github/automation/run-gradle.sh --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Run Android instrumented tests
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:

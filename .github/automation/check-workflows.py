@@ -71,7 +71,7 @@ def check_ci(ci):
                     f"Candidate checkout changed in {job_id}")
     build_commands = {
         "Test automation policies": "node --test .github/automation/*.test.cjs",
-        "Build APK": "./gradlew assembleDebug",
+        "Build APK": ".github/automation/run-gradle.sh assembleDebug",
         "Verify APK compatibility": ".github/automation/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk dev.weatherauto.app.debug",
         "Verify manifest and security": "python3 .github/automation/check-project.py",
         "Run unit tests": "./gradlew testDebugUnitTest",
@@ -109,10 +109,14 @@ def check_ci(ci):
 
 
 def check_merge(doc):
-    require(set(triggers(doc)) >= {"pull_request_target", "workflow_run"}, "Trusted validation events removed")
+    require(triggers(doc).get("workflow_run") == {"workflows": ["Android CI"], "types": ["completed"]},
+            "Trusted validation must listen for completed Android CI runs")
     require(doc.get("permissions") == {}, "Trusted workflow must opt in to permissions by job")
     jobs = doc["jobs"]
     merge = jobs["merge"]
+    require("github.event.workflow_run.event == 'pull_request'" in jobs["validate"].get("if", "") and
+            "github.event.workflow_run.event == 'workflow_dispatch'" in merge.get("if", ""),
+            "PR events may request validation while only dispatch runs may authorize merge")
     require(merge.get("permissions") == {"actions": "read", "contents": "write", "pull-requests": "read"},
             "Unexpected merge permissions")
     require(merge.get("concurrency") == {"group": "trusted-pr-merge-main", "cancel-in-progress": False},

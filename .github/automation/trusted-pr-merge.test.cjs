@@ -19,6 +19,7 @@ function fixture() {
     user: { id: 135645620, login: 'Butac2099' },
     base: { ref: 'main', repo, sha: base }, head: { ref: 'feature', repo, sha: head },
   };
+  const prCi = { ...ci, id: 21, event: 'pull_request', head_sha: head, head_branch: 'feature', display_title: 'Android CI' };
   const jobs = Object.entries(REQUIRED_JOBS).map(([name, steps]) => ({
     name, status: 'completed', conclusion: 'success', head_sha: base,
     steps: steps.map((name) => ({ name, status: 'completed', conclusion: 'success' })),
@@ -41,11 +42,12 @@ function fixture() {
           assert.equal(workflow_id, 'android.yml');
           return { data: { id: 11 } };
         },
-        getWorkflowRun: async () => ({ data: data.ci }),
+        getWorkflowRun: async ({ run_id }) => ({ data: run_id === prCi.id ? prCi : data.ci }),
         listJobsForWorkflowRunAttempt: listJobs,
         createWorkflowDispatch: async (args) => { data.dispatchCalls.push(args); },
       },
       pulls: {
+        list: async () => ({ data: [data.pr] }),
         get: async () => ({ data: data.pr }),
         merge: async (args) => {
           data.mergeCalls.push(args);
@@ -80,7 +82,10 @@ function fixture() {
   };
   return {
     ...data, data, github, context, core, run: () => mergeIfEligible(github, context, core),
-    dispatch: () => dispatchValidation(github, context, core),
+    dispatch: (overrides = {}) => dispatchValidation(github, {
+      ...context,
+      payload: { repository: repo, workflow_run: { ...prCi, ...overrides } },
+    }, core),
   };
 }
 
@@ -109,6 +114,15 @@ for (const [name, modify] of rejectedDispatches) {
     assert.ok(f.notes.length > 0);
   });
 }
+
+test('a failed or spoofed ordinary run cannot request trusted validation', async () => {
+  for (const overrides of [{ conclusion: 'failure' }, { event: 'workflow_dispatch' },
+                           { head_sha: merged }, { head_repository: { id: 2 } }]) {
+    const f = fixture();
+    await f.dispatch(overrides);
+    assert.deepEqual(f.dispatchCalls, []);
+  }
+});
 
 test('merges the verified owner candidate without excluding workflows or automation', async () => {
   const f = fixture();
