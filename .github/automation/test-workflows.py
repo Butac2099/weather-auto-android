@@ -4,6 +4,7 @@ import importlib.util
 import os
 from pathlib import Path
 import sys
+import subprocess
 import unittest
 
 sys.dont_write_bytecode = True
@@ -36,6 +37,32 @@ class WorkflowContractTest(unittest.TestCase):
         self.ci["jobs"]["instrumented"]["continue-on-error"] = True
         with self.assertRaises(ValueError):
             contract.check_ci(self.ci)
+
+    def test_mandatory_unit_test_command_cannot_be_replaced(self):
+        step = next(step for step in self.ci["jobs"]["build"]["steps"] if step.get("name") == "Run unit tests")
+        step["run"] = "true"
+        with self.assertRaises(ValueError):
+            contract.check_ci(self.ci)
+
+    def test_ci_request_inputs_fail_closed(self):
+        run = self.ci["jobs"]["request"]["steps"][0]["run"]
+        head = "a" * 40
+        base = "b" * 40
+        for event, ref, number, candidate, expected, actual, status in (
+            ("pull_request", "refs/pull/2/merge", "", "", "", head, 0),
+            ("workflow_dispatch", "refs/heads/main", "2", head, "", head, 0),
+            ("workflow_dispatch", "refs/heads/main", "", "", base, base, 0),
+            ("workflow_dispatch", "refs/heads/main", "", "", head, base, 1),
+            ("workflow_dispatch", "refs/heads/feature", "2", head, "", head, 1),
+            ("workflow_dispatch", "refs/heads/main", "2", head, base, head, 1),
+            ("pull_request", "refs/pull/2/merge", "2", head, "", head, 1),
+            ("pull_request", "refs/pull/2/merge", "", "", "", "bad", 1),
+        ):
+            with self.subTest(event=event, ref=ref, number=number, expected=expected, actual=actual):
+                env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=ref, GITHUB_SHA=actual,
+                           TESTED_SHA=actual, CANDIDATE_PR=number, CANDIDATE_SHA=candidate, EXPECTED_MAIN_SHA=expected)
+                result = subprocess.run(["bash", "-c", run], env=env, capture_output=True)
+                self.assertEqual(status, result.returncode, result.stderr)
 
     def test_candidate_cannot_install_its_own_trusted_contract(self):
         check = self.ci["jobs"]["policy"]["steps"][-1]

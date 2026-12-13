@@ -69,6 +69,25 @@ def check_ci(ci):
             require(checkout_is_pinned(checkout) and
                     checkout.get("with") == {"ref": "${{ env.TESTED_SHA }}", "persist-credentials": False},
                     f"Candidate checkout changed in {job_id}")
+    build_commands = {
+        "Test automation policies": "node --test .github/automation/*.test.cjs",
+        "Build APK": "./gradlew assembleDebug",
+        "Verify APK compatibility": ".github/automation/verify-apk.sh app/build/outputs/apk/debug/app-debug.apk dev.weatherauto.app.debug",
+        "Verify manifest and security": "python3 .github/automation/check-project.py",
+        "Run unit tests": "./gradlew testDebugUnitTest",
+        "Run Android Lint": "./gradlew lintDebug",
+    }
+    for step in jobs["build"]["steps"]:
+        if step.get("name") in build_commands:
+            require(step.get("run") == build_commands[step["name"]],
+                    f"Required Android command changed: {step['name']}")
+    instrumented = next(step for step in jobs["instrumented"]["steps"] if step.get("name") == "Run Android instrumented tests")
+    require(re.fullmatch(r"reactivecircus/android-emulator-runner@[a-f0-9]{40}", instrumented.get("uses", "")),
+            "Instrumented tests require a pinned emulator runner")
+    emulator = instrumented.get("with", {})
+    require(emulator.get("target") == "google_apis_ps16k" and
+            "./gradlew --no-daemon :app:connectedDebugAndroidTest &&" in emulator.get("script", ""),
+            "Required 16 KiB instrumented tests were changed")
     policy = jobs["policy"]
     trusted = next(step for step in policy["steps"] if step.get("name") == "Check out trusted CI contract")
     require(checkout_is_pinned(trusted) and trusted.get("if") == "inputs.candidate_pr != ''" and
