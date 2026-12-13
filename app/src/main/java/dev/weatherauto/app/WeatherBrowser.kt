@@ -8,6 +8,8 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.WebChromeClient
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
@@ -24,6 +26,7 @@ internal class WeatherBrowser(
     private val page: (PageSample, Long?) -> Unit,
     private val failed: (PageProblem) -> Unit,
     private val guard: (StopReason) -> Unit,
+    private val location: BrowserLocation,
 ) {
     var view: WebView? = null
         private set
@@ -32,6 +35,23 @@ internal class WeatherBrowser(
     private var startedAt = 0L
     private var generation = 0L
     private var probing = false
+    private var locationVisible = false
+
+    fun setLocationVisible(visible: Boolean) {
+        locationVisible = visible
+        location.visible(visible)
+        view?.settings?.setGeolocationEnabled(visible)
+    }
+
+    private val chrome = object : WebChromeClient() {
+        override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
+            location.request(origin, callback)
+        }
+
+        override fun onGeolocationPermissionsHidePrompt() {
+            location.cancel()
+        }
+    }
     private val script by lazy { context.assets.open("page-probe.js").bufferedReader().use { it.readText() } }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -40,6 +60,7 @@ internal class WeatherBrowser(
             view = web
             web.settings.apply {
                 javaScriptEnabled = true
+                setGeolocationEnabled(locationVisible)
                 domStorageEnabled = true
                 allowFileAccess = false
                 allowContentAccess = false
@@ -51,12 +72,14 @@ internal class WeatherBrowser(
             }
             CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
             web.webViewClient = client
+            web.webChromeClient = chrome
         }
         beginLoad()
         browser.loadUrl(url)
     }
 
     private fun beginLoad() {
+        location.cancel()
         generation++
         probing = false
         if (!loading) startedAt = SystemClock.elapsedRealtime()
@@ -108,6 +131,7 @@ internal class WeatherBrowser(
     }
 
     fun close() {
+        location.cancel()
         val old = view ?: return
         view = null
         ended()
@@ -189,6 +213,7 @@ internal class WeatherBrowser(
 
         override fun onRenderProcessGone(web: WebView, detail: RenderProcessGoneDetail): Boolean {
             if (view === web) {
+                location.cancel()
                 view = null
                 ended()
                 (web.parent as? ViewGroup)?.removeView(web)

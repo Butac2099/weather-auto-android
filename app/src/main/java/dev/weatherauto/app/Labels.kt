@@ -11,6 +11,7 @@ internal fun StopReason.label(): Int = when (this) {
     StopReason.HTTP_429 -> R.string.http_429
     StopReason.REPEATED -> R.string.repeated
     StopReason.START_FAILED -> R.string.start_failed
+    StopReason.SCHEDULER_FAILED -> R.string.scheduler_failed
 }
 
 internal fun PageProblem.label(): Int = when (this) {
@@ -48,4 +49,25 @@ internal fun EventKind.label(): Int = when (this) {
     EventKind.DISCONNECTED -> R.string.event_disconnected
     EventKind.SESSION_CLEARED -> R.string.event_session_cleared
     EventKind.BUSY -> R.string.event_busy
+}
+
+internal fun AlarmMode.label(): Int = when (this) {
+    AlarmMode.EXACT -> R.string.alarm_exact
+    AlarmMode.INEXACT -> R.string.alarm_inexact
+    AlarmMode.FAILED -> R.string.alarm_failed
+}
+
+internal fun LocationAccess.label(): Int = when (this) {
+    LocationAccess.NONE -> R.string.location_none
+    LocationAccess.APPROXIMATE -> R.string.location_approximate
+    LocationAccess.PRECISE -> R.string.location_precise
+}
+
+internal fun LoadResult.label(): Int = when (this) {
+    LoadResult.SUCCESS -> R.string.load_success
+    LoadResult.ERROR -> R.string.load_error
+    LoadResult.TIMEOUT -> R.string.load_timeout
+    LoadResult.PROTECTED -> R.string.load_protected
+    LoadResult.CANCELLED -> R.string.load_cancelled
+    LoadResult.NO_WAKE_LOCK -> R.string.load_no_wake_lock
 }

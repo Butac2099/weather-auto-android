@@ -14,12 +14,14 @@ import android.net.NetworkCapabilities
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +37,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal data class MonitorState(
     val since: Long? = null,
     val deadline: Deadline? = null,
+    val alarmMode: AlarmMode? = null,
     val online: Boolean = false,
     val loading: Boolean = false,
     val sample: PageSample? = null,
@@ -46,7 +49,8 @@ internal data class MonitorState(
 
 class WeatherService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val cycle = RefreshCycle(scope, System::currentTimeMillis, SystemClock::elapsedRealtime)
+    private var scheduler: AlarmScheduler? = null
+    private var checkJob: Job? = null
     private val applicationStore get() = application as WeatherApplication
     private val journal get() = applicationStore.journal
     private val settings get() = applicationStore.settings
@@ -61,15 +65,33 @@ class WeatherService : Service() {
     private var generation = 0L
     private var observation: Job? = null
     private var manualTimeout: Job? = null
-    private var pending: CompletableDeferred<Unit>? = null
+    private var pending: CheckLoad? = null
     private var callbackRegistered = false
 
-    private val browser by lazy {
+    private val location: BrowserLocation by lazy { BrowserLocation(this, scope, settings, document = { browser.view?.url }) }
+    internal val locationPrompt get() = location.prompt
+
+    internal fun locationVisible(value: Boolean) = browser.setLocationVisible(value)
+
+    internal fun decideLocation(id: String, allow: Boolean, requestSystemPermission: () -> Unit) =
+        location.decide(id, allow, requestSystemPermission)
+
+    internal fun cancelLocationRequest() = location.cancel()
+
+    internal fun locationPermissionResult(id: String) = location.systemPermissionResult(id)
+
+    internal fun clearLocationChoices() {
+        location.cancel()
+        android.webkit.GeolocationPermissions.getInstance().clearAll()
+        scope.launch { settings.clearLocationDecisions() }
+    }
+
+    private val browser: WeatherBrowser by lazy {
         WeatherBrowser(this, { view, loading ->
             browserView.value = view
             status.update { it.copy(loading = loading) }
             if (loading && pending == null) armManualTimeout()
-        }, ::recordPage, ::recordError, ::protect)
+        }, ::recordPage, ::recordError, ::protect, location)
     }
 
     inner class LocalBinder : Binder() {
@@ -135,10 +157,13 @@ class WeatherService : Service() {
                 return@launch
             }
             notifications.cancel(PROTECTION_ID)
-            cycle.start(onPlan = { next ->
-                status.update { it.copy(deadline = next) }
-                journal.record(JournalEvent(kind = EventKind.PLANNED, planned = next.wall))
-            }, onDue = ::scheduled)
+            try {
+                scheduler = AlarmScheduler(this@WeatherService, ::alarmDelivered)
+            } catch (_: RuntimeException) {
+                schedulerFailure()
+                return@launch
+            }
+            if (!scheduleNext()) return@launch
             observation = scope.launch {
                 while (isActive) {
                     delay(30_000)
@@ -157,46 +182,120 @@ class WeatherService : Service() {
         }
     }
 
-    private suspend fun scheduled(deadline: Deadline, lateness: Long) {
-        val eventTime = System.currentTimeMillis()
+    private fun scheduleNext(previous: Deadline? = null): Boolean {
+        val now = Deadline(System.currentTimeMillis(), SystemClock.elapsedRealtime())
+        val deadline = Deadline.afterDelivery(previous, now, INTERVAL_MS)
+        val mode = scheduler?.schedule(deadline) ?: AlarmMode.FAILED
+        status.update { it.copy(deadline = deadline.takeUnless { mode == AlarmMode.FAILED }, alarmMode = mode) }
+        record(JournalEvent(
+            kind = EventKind.PLANNED, planned = deadline.wall,
+            level = if (mode == AlarmMode.EXACT) Level.INFO else Level.WARNING,
+        ).withDevice(DeviceState.read(this), mode))
+        if (mode == AlarmMode.FAILED) schedulerFailure()
+        return mode != AlarmMode.FAILED
+    }
+
+    private fun schedulerFailure() {
+        stopMonitor(StopReason.SCHEDULER_FAILED)
+    }
+
+    private fun alarmDelivered(check: ScheduledCheck) {
+        if (state.value.since == null || checkJob?.isActive == true) return
+        val dispatch = Deadline(System.currentTimeMillis(), SystemClock.elapsedRealtime())
+        val run = generation
+        status.update { it.copy(deadline = null) }
+        checkJob = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                scheduled(check, dispatch)
+            } finally {
+                if (generation == run) {
+                    checkJob = null
+                    if (state.value.since != null) scheduleNext(dispatch)
+                }
+            }
+        }
+        checkJob?.start()
+    }
+
+    private suspend fun scheduled(check: ScheduledCheck, dispatch: Deadline) {
+        val device = DeviceState.read(this)
+        val lateness = (dispatch.elapsed - check.deadline.elapsed).coerceAtLeast(0)
         val connected = online()
         updateConnection(connected)
-        if (lateness > SUSPENSION_THRESHOLD_MS) {
-            journal.record(JournalEvent(time = eventTime, kind = EventKind.DELAY, level = Level.WARNING, planned = deadline.wall, delay = lateness))
-        }
+        val event = JournalEvent(time = dispatch.wall, kind = EventKind.CHECK, planned = check.deadline.wall,
+            actual = dispatch.wall, delay = lateness, online = connected).withDevice(device, check.mode)
+        if (lateness > SUSPENSION_THRESHOLD_MS) record(event.copy(kind = EventKind.DELAY, level = Level.WARNING))
         when (refreshDecision(connected, browser.loading || pending != null)) {
             RefreshDecision.OFFLINE -> {
-                journal.record(JournalEvent(time = eventTime, kind = EventKind.OFFLINE, level = Level.WARNING, planned = deadline.wall, online = false))
+                record(event.copy(kind = EventKind.OFFLINE, level = Level.WARNING, wakeLockMs = 0))
                 return
             }
             RefreshDecision.BUSY -> {
-                journal.record(JournalEvent(time = eventTime, kind = EventKind.BUSY, level = Level.WARNING, planned = deadline.wall, online = true))
+                record(event.copy(kind = EventKind.BUSY, level = Level.WARNING, wakeLockMs = 0))
                 return
             }
             RefreshDecision.REFRESH -> Unit
         }
-        val completion = CompletableDeferred<Unit>()
-        pending = completion
+        val wake = CheckWakeLock(getSystemService(PowerManager::class.java), packageName)
+        if (!wake.acquire()) {
+            record(event.copy(kind = EventKind.ERROR, level = Level.ERROR, wakeLockMs = 0, loadResult = LoadResult.NO_WAKE_LOCK))
+            schedulerFailure()
+            return
+        }
+        val load = CheckLoad(wake)
+        pending = load
+        var result = LoadResult.CANCELLED
         val actual = System.currentTimeMillis()
+        val actualDelay = (SystemClock.elapsedRealtime() - check.deadline.elapsed).coerceAtLeast(0)
         try {
-            val actualDelay = (SystemClock.elapsedRealtime() - deadline.elapsed).coerceAtLeast(0)
             try {
                 browser.refresh()
             } catch (_: RuntimeException) {
+                result = LoadResult.ERROR
+                browser.cancelLoad()
                 recordError(PageProblem.LOAD)
                 return
             }
-            journal.record(JournalEvent(
-                time = actual, kind = EventKind.CHECK, planned = deadline.wall, actual = actual,
-                delay = actualDelay, online = true,
-            ))
-            if (withTimeoutOrNull(LOAD_TIMEOUT) { completion.await() } == null) {
+            result = withTimeoutOrNull(LOAD_TIMEOUT) { load.completion.await() } ?: LoadResult.TIMEOUT
+            if (result == LoadResult.TIMEOUT) {
                 browser.cancelLoad()
                 recordError(PageProblem.TIMEOUT)
             }
         } finally {
-            if (pending === completion) pending = null
+            if (result == LoadResult.CANCELLED) result = load.result ?: result
+            load.release()
+            if (pending === load) pending = null
+            record(event.copy(
+                actual = actual, delay = actualDelay, loadResult = result, wakeLockMs = load.heldMs,
+                level = when (result) {
+                    LoadResult.SUCCESS -> Level.INFO
+                    LoadResult.CANCELLED, LoadResult.PROTECTED -> Level.WARNING
+                    else -> Level.ERROR
+                },
+            ))
         }
+    }
+
+    private class CheckLoad(private val wake: CheckWakeLock) {
+        val completion = CompletableDeferred<LoadResult>()
+        var result: LoadResult? = null
+            private set
+        var heldMs: Long? = null
+            private set
+
+        fun finish(outcome: LoadResult) {
+            if (result != null) return
+            result = outcome
+            completion.complete(outcome)
+        }
+
+        fun release() {
+            wake.release()?.let { heldMs = it }
+        }
+    }
+
+    private fun finishLoad(result: LoadResult) {
+        pending?.finish(result)
     }
 
     internal fun openWeather() = manual { browser.open() }
@@ -251,7 +350,7 @@ class WeatherService : Service() {
         val previous = state.value.sample
         if (duration != null) {
             manualTimeout?.cancel()
-            pending?.complete(Unit)
+            finishLoad(if (sample.ready) LoadResult.SUCCESS else LoadResult.ERROR)
         }
         if (sample.ready && duration != null) protection.success()
         status.update {
@@ -269,7 +368,7 @@ class WeatherService : Service() {
 
     private fun recordError(problem: PageProblem) {
         manualTimeout?.cancel()
-        pending?.complete(Unit)
+        finishLoad(LoadResult.ERROR)
         status.update { it.copy(problem = problem) }
         record(JournalEvent(kind = EventKind.ERROR, level = Level.ERROR, online = online(), problem = problem))
         if (state.value.since != null) protection.technicalError()?.let(::protect)
@@ -280,6 +379,7 @@ class WeatherService : Service() {
             it.copy(pageGuard = reason, authRequired = it.authRequired || reason == StopReason.AUTH || reason == StopReason.HTTP_401)
         }
         if (state.value.since == null) return
+        if (reason != StopReason.REPEATED) finishLoad(LoadResult.PROTECTED)
         stopMonitor(reason)
         try {
             notifications.notify(PROTECTION_ID, Notification.Builder(this, ALERT_CHANNEL)
@@ -300,11 +400,14 @@ class WeatherService : Service() {
         val stopped = ++generation
         status.update { it.copy(since = null, deadline = null) }
         val inFlight = pending
-        cycle.stop()
+        scheduler?.close()
+        scheduler = null
+        inFlight?.release()
+        checkJob?.cancel()
+        checkJob = null
         observation?.cancel()
         observation = null
         if (inFlight != null) browser.cancelLoad()
-        inFlight?.cancel()
         pending = null
         unregisterNetwork()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -313,8 +416,12 @@ class WeatherService : Service() {
             initialized.join()
             settings.markStopped(reason)
             journal.record(JournalEvent(
-                kind = if (protected) EventKind.PROTECTION else EventKind.STOP,
-                level = if (protected) Level.WARNING else Level.INFO, reason = reason,
+                kind = if (protected && reason != StopReason.SCHEDULER_FAILED) EventKind.PROTECTION else EventKind.STOP,
+                level = when {
+                    reason == StopReason.SCHEDULER_FAILED -> Level.ERROR
+                    protected -> Level.WARNING
+                    else -> Level.INFO
+                }, reason = reason,
             ))
             if (generation == stopped) stopSelf()
         }
@@ -389,7 +496,9 @@ class WeatherService : Service() {
         .build()
 
     override fun onDestroy() {
-        cycle.stop()
+        scheduler?.close()
+        scheduler = null
+        pending?.release()
         unregisterNetwork()
         scope.cancel()
         browser.close()

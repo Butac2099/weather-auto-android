@@ -15,6 +15,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import java.time.Instant
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -38,6 +40,14 @@ internal data class JournalEvent(
     val poll: Poll? = null,
     val reason: StopReason? = null,
     val problem: PageProblem? = null,
+    val doze: Boolean? = null,
+    val powerSave: Boolean? = null,
+    val screenOn: Boolean? = null,
+    val locationAccess: LocationAccess? = null,
+    val alarmMode: AlarmMode? = null,
+    val wakeLockMs: Long? = null,
+    val batteryPercent: Int? = null,
+    val loadResult: LoadResult? = null,
 )
 
 internal data class DailyCounts(val checks: Int, val polls: Int, val errors: Int)
@@ -74,9 +84,22 @@ internal abstract class Journal {
     }
 }
 
-@Database(entities = [JournalEvent::class], version = 1, exportSchema = true)
+@Database(entities = [JournalEvent::class], version = 2, exportSchema = true)
 internal abstract class WeatherDatabase : RoomDatabase() {
     abstract fun journal(): Journal
+}
+
+internal val JOURNAL_MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE events ADD COLUMN doze INTEGER")
+        db.execSQL("ALTER TABLE events ADD COLUMN powerSave INTEGER")
+        db.execSQL("ALTER TABLE events ADD COLUMN screenOn INTEGER")
+        db.execSQL("ALTER TABLE events ADD COLUMN locationAccess TEXT")
+        db.execSQL("ALTER TABLE events ADD COLUMN alarmMode TEXT")
+        db.execSQL("ALTER TABLE events ADD COLUMN wakeLockMs INTEGER")
+        db.execSQL("ALTER TABLE events ADD COLUMN batteryPercent INTEGER")
+        db.execSQL("ALTER TABLE events ADD COLUMN loadResult TEXT")
+    }
 }
 
 private val Context.settingsStore by preferencesDataStore("weather_settings")
@@ -88,6 +111,23 @@ internal class Settings(context: Context) {
     private val screen = stringPreferencesKey("screen")
 
     val stopReason = store.data.map { state -> state[lastStop]?.let { runCatching { StopReason.valueOf(it) }.getOrNull() } }
+
+    private val locationPrefix = "weather_geolocation_"
+    private fun locationKey(origin: String) = booleanPreferencesKey(locationPrefix + origin)
+
+    suspend fun locationDecision(origin: String) = store.data.first()[locationKey(origin)]
+
+    suspend fun setLocationDecision(origin: String, allowed: Boolean) {
+        store.edit { it[locationKey(origin)] = allowed }
+    }
+
+    suspend fun clearLocationDecisions() {
+        store.edit { values ->
+            values.asMap().keys.filter { it.name.startsWith(locationPrefix) }.forEach {
+                values.remove(booleanPreferencesKey(it.name))
+            }
+        }
+    }
 
     suspend fun wasRunning() = store.data.first()[running] == true
     suspend fun selectedScreen() = store.data.first()[screen]
@@ -108,19 +148,21 @@ internal class Settings(context: Context) {
 }
 
 class WeatherApplication : Application() {
-    private val database by lazy { Room.databaseBuilder(this, WeatherDatabase::class.java, "weather-journal.db").build() }
+    private val database by lazy { Room.databaseBuilder(this, WeatherDatabase::class.java, "weather-journal.db")
+        .addMigrations(JOURNAL_MIGRATION_1_2).build() }
     internal val journal by lazy { database.journal() }
     internal val settings by lazy { Settings(this) }
 }
 
 internal fun exportCsv(events: List<JournalEvent>): String = buildString {
-    appendLine("time,event,level,planned,actual,delay_ms,load_ms,visible,webview_visible,focused,ready,online,poll,stop_reason,problem")
+    appendLine("time,event,level,planned,actual,delay_ms,load_ms,visible,webview_visible,focused,ready,online,poll,stop_reason,problem,doze,power_save,screen_on,location_access,alarm_mode,wake_lock_ms,battery_percent,load_result")
     events.forEach { event ->
         appendLine(listOf(
             Instant.ofEpochMilli(event.time), event.kind, event.level,
             event.planned?.let(Instant::ofEpochMilli), event.actual?.let(Instant::ofEpochMilli),
             event.delay, event.load, event.visible, event.webViewVisible, event.focused, event.ready, event.online,
-            event.poll, event.reason, event.problem,
+            event.poll, event.reason, event.problem, event.doze, event.powerSave, event.screenOn,
+            event.locationAccess, event.alarmMode, event.wakeLockMs, event.batteryPercent, event.loadResult,
         ).joinToString(",") { it?.toString().orEmpty() })
     }
 }

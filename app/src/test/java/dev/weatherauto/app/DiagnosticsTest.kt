@@ -1,45 +1,43 @@
 package dev.weatherauto.app
 
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class DiagnosticsTest {
-    @Test fun oneCycleAndStopCancelPendingWork() = runTest {
-        val fired = mutableListOf<Long>()
-        val plans = mutableListOf<Deadline>()
-        fun clock() = testScheduler.currentTime
-        val cycle = RefreshCycle(backgroundScope, { 1000L + clock() }, ::clock, 100L)
-        assertTrue(cycle.start({ plans += it }, { _, _ -> fired += clock() }))
-        assertFalse(cycle.start({}, { _, _ -> error("Parallel cycle") }))
-        runCurrent()
-        assertEquals(Deadline(1100, 100), plans.single())
-        advanceTimeBy(100)
-        runCurrent()
-        assertEquals(listOf(100L), fired)
-        cycle.stop()
-        advanceTimeBy(500)
-        runCurrent()
-        assertEquals(listOf(100L), fired)
+    @Test fun alarmGateConsumesOnlyCurrentDueTicketOnce() {
+        val gate = CheckGate()
+        val check = ScheduledCheck("current", Deadline(1100, 100), AlarmMode.INEXACT)
+        gate.arm(check)
+        assertNull(gate.consume("old", 100))
+        assertNull(gate.consume("current", 99))
+        assertEquals(check, gate.consume("current", 100))
+        assertNull(gate.consume("current", 900))
+        gate.arm(check.copy(id = "next"))
+        gate.cancel()
+        assertNull(gate.consume("next", 900))
     }
 
-    @Test fun lateWakeDoesNotReplayMissedDeadlines() = runTest {
-        var jump = 0L
-        val lateness = mutableListOf<Long>()
-        fun clock() = testScheduler.currentTime + jump
-        val cycle = RefreshCycle(backgroundScope, ::clock, ::clock, 100L)
-        cycle.start({}, { _, late -> lateness += late })
-        runCurrent()
-        jump = 600L
-        advanceTimeBy(101)
-        assertEquals(listOf(600L), lateness)
-        advanceTimeBy(100)
-        assertEquals(listOf(600L, 0L), lateness)
-        cycle.stop()
+    @Test fun nextAlarmIsBasedOnLateDeliveryRatherThanMissedDeadlines() {
+        val missed = Deadline(1100, 100)
+        val delivered = Deadline(1700, 700)
+        val next = Deadline.afterDelivery(delivered, Deadline(1710, 710), 100)
+        assertEquals(Deadline(1800, 800), next)
+        assertTrue(next.elapsed > missed.elapsed + 100)
+        assertEquals(Deadline(2000, 1000), Deadline.afterDelivery(delivered, Deadline(1900, 900), 100))
+    }
+
+    @Test fun onlyWeatherHttpsOriginOfCurrentTopPageCanReceiveLocation() {
+        val page = "https://yandex.ru/pogoda/moscow"
+        assertEquals("https://yandex.ru", Website.weatherOrigin("https://yandex.ru:443/", page))
+        assertNull(Website.weatherOrigin("http://yandex.ru", page))
+        assertNull(Website.weatherOrigin("https://yandex.ru:8443", page))
+        assertNull(Website.weatherOrigin("https://yandex.ru@evil.invalid", page))
+        assertNull(Website.weatherOrigin("https://yandex.ru/?query=x", page))
+        assertNull(Website.weatherOrigin("https://weather.yandex.ru", page))
+        assertNull(Website.weatherOrigin("https://passport.yandex.ru", "https://passport.yandex.ru/auth"))
+        assertNull(Website.weatherOrigin("https://yandex.ru", "https://yandex.ru/search?text=pogoda"))
+        assertNull(Website.weatherOrigin("https://yandex.ru", "https://yandex.ru/search/pogoda"))
+        assertNull(Website.weatherOrigin("https://yandex.ru", "https://yandex.ru/pogoda/../search"))
     }
 
     @Test fun protectionStopsOnThirdConsecutiveErrorAndResetsAfterSuccess() {
@@ -83,7 +81,7 @@ class DiagnosticsTest {
         val rows = exportCsv(listOf(event)).lineSequence().filter(String::isNotBlank).toList()
         assertEquals(2, rows.size)
         assertEquals(rows[0].split(',').size, rows[1].split(',').size)
-        assertTrue(rows[1].endsWith("false,,HTTP_429,"))
+        assertEquals("HTTP_429", rows[1].split(',')[13])
         for (field in listOf("cookie", "token", "http_header", "url", "password")) {
             assertFalse(rows[0].contains(field))
         }
