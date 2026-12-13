@@ -68,6 +68,15 @@ class DiagnosticsTest {
         assertTrue(Website.weather("https://yandex.com/weather/en/moscow"))
     }
 
+    @Test fun protectIntermediateLoginStepsWithoutTreatingWeatherAsLogin() {
+        assertTrue(Website.loginPage("https://passport.yandex.ru/auth"))
+        assertTrue(Website.loginPage("https://id.yandex.ru/challenge/step"))
+        assertTrue(Website.loginPage("https://passport.yandex.com/verify#next"))
+        assertFalse(Website.loginPage(WEATHER_URL))
+        assertFalse(Website.loginPage(null))
+        assertFalse(Website.loginPage("https://id.yandex.ru.example.org/auth"))
+    }
+
     @Test fun offlineOrBusyDoesNotIssueAnotherRequest() {
         assertEquals(RefreshDecision.OFFLINE, refreshDecision(online = false, busy = false))
         assertEquals(RefreshDecision.OFFLINE, refreshDecision(online = false, busy = true))

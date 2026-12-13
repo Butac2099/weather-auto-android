@@ -438,8 +438,11 @@ private fun BrowserScreen(service: WeatherService?, state: MonitorState, back: (
                     (view.parent as? ViewGroup)?.removeView(view)
                     container.removeAllViews()
                     container.addView(view, FrameLayout.LayoutParams(-1, -1))
-                    view.requestFocus()
-                    view.post { if (service?.browser?.visibleWeather == true) service.browser.observe() }
+                    // Preserve focus and the live form when moving an ID page to a new Activity.
+                    if (!Website.loginPage(view.url)) {
+                        view.requestFocus()
+                        view.post { if (service.browser.visibleWeather) service.browser.observe() }
+                    }
                 }
             },
         )

@@ -61,6 +61,9 @@ internal object Website {
 
     fun origin(url: String?): String? = parse(url)?.let { weatherOrigin("https://" + it.host, url) }
 
+    // Intermediate ID challenges do not necessarily use an /auth path.
+    fun loginPage(url: String?): Boolean = login(url) || parse(url)?.host?.lowercase() in loginHosts
+
     fun login(url: String?): Boolean = parse(url)?.let {
         val path = it.path.orEmpty()
         (it.host.lowercase() in loginHosts || it.host.lowercase() in weatherHosts) &&

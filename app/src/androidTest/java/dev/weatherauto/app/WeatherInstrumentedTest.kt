@@ -100,6 +100,7 @@ class WeatherInstrumentedTest {
             bound
         }
 
+        val startUrl = "https://passport.yandex.ru/auth/start"
         val loginUrl = "https://passport.yandex.ru/auth"
         lateinit var session: BrowserSession
         lateinit var service: WeatherService
@@ -109,10 +110,6 @@ class WeatherInstrumentedTest {
             service = checkNotNull(session.service)
             original = service.browser.ensureView()
             original.settings.blockNetworkLoads = true
-            // A null history URL defaults to about:blank, outside the browser allowlist.
-            original.loadDataWithBaseURL(
-                loginUrl, "<input id='step'>", "text/html", "UTF-8", loginUrl,
-            )
         }
 
         fun evaluate(script: String): String {
@@ -128,17 +125,38 @@ class WeatherInstrumentedTest {
             return result.get()
         }
 
-        compose.waitUntil("Login form DOM ready", 10_000) {
-            evaluate("document.readyState === 'complete' && !!document.querySelector('#step')") == "true"
+        fun loadStep(url: String, html: String, element: String) {
+            scenario.onActivity {
+                original.loadDataWithBaseURL(url, html, "text/html", "UTF-8", url)
+            }
+            compose.waitUntil("Login fixture committed: $element", 10_000) {
+                var ready = false
+                scenario.onActivity {
+                    ready = original.url == url && original.progress == 100 && !service.browser.loading
+                }
+                ready && evaluate("document.readyState === 'complete' && !!document.getElementById('$element')") == "true"
+            }
         }
-        scenario.onActivity {
-            assertEquals(loginUrl, original.url)
-            assertTrue(service.browser.manualPage)
+
+        // Two committed documents create native WebView history. A script-only
+        // pushState without a user gesture can be skipped by Chromium's back button.
+        loadStep(startUrl, "<p id='start'>Start</p>", "start")
+        loadStep(loginUrl, "<input id='step'>", "step")
+        compose.waitUntil("Native back entry for the first login page", 10_000) {
+            var ready = false
+            scenario.onActivity {
+                val history = original.copyBackForwardList()
+                ready = original.canGoBack() && history.currentIndex > 0 &&
+                    history.getItemAtIndex(history.currentIndex - 1).url == startUrl
+            }
+            ready
         }
         assertEquals("true", evaluate("""
             (() => {
-                document.querySelector('#step').value = 'unfinished';
-                history.pushState({}, '', '#next');
+                const field = document.getElementById('step');
+                field.value = 'unfinished';
+                window.originalField = field;
+                history.replaceState({step: 2}, '', '#next');
                 return location.hash === '#next';
             })()
         """.trimIndent()))
@@ -157,24 +175,47 @@ class WeatherInstrumentedTest {
             scenario.onActivity {
                 assertTrue(stage, service.browser.manualPage)
                 assertTrue(stage, original.canGoBack())
+                val history = original.copyBackForwardList()
+                assertEquals(stage, startUrl, history.getItemAtIndex(history.currentIndex - 1).url)
+                assertEquals(stage, loginUrl, original.url?.substringBefore('#'))
             }
             assertEquals(stage, "\"#next\"", evaluate("location.hash"))
-            assertEquals(stage, "\"unfinished\"", evaluate("document.querySelector('#step').value"))
+            assertEquals(stage, "2", evaluate("history.state.step"))
+            assertEquals(stage, "true", evaluate("window.originalField === document.getElementById('step')"))
+            assertEquals(stage, "\"unfinished\"", evaluate("document.getElementById('step').value"))
+        }
+
+        fun rotate(request: Int, expected: Int, stage: String) {
+            scenario.onActivity { it.requestedOrientation = request }
+            compose.waitUntil(stage, 10_000) {
+                var applied = false
+                scenario.onActivity { applied = it.resources.configuration.orientation == expected }
+                applied
+            }
+            checkLogin(stage)
         }
 
         checkLogin("before rotation")
+        scenario.onActivity {
+            service.openWeather()
+            service.browser.refresh()
+            assertFalse("A retained login must not trigger navigation", service.browser.loading)
+        }
         try {
-            scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
-            compose.waitUntil("Landscape configuration applied", 10_000) {
-                compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-            }
-            checkLogin("after rotation")
+            rotate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, Configuration.ORIENTATION_PORTRAIT, "initial portrait")
+            rotate(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_LANDSCAPE, "after landscape")
+            rotate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, Configuration.ORIENTATION_PORTRAIT, "back to portrait")
             scenario.recreate()
             checkLogin("after recreation")
             scenario.moveToState(Lifecycle.State.CREATED)
             scenario.onActivity { assertSame(original, it.session.service?.browser?.view) }
             scenario.moveToState(Lifecycle.State.RESUMED)
             checkLogin("after returning from background")
+            scenario.onActivity { assertTrue(service.back()) }
+            compose.waitUntil("Back returns to the first local document", 10_000) {
+                evaluate("!!document.getElementById('start')") == "true"
+            }
+            scenario.onActivity { assertEquals(startUrl, original.url) }
         } finally {
             scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
         }

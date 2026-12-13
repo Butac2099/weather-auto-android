@@ -422,13 +422,16 @@ class WeatherService : Service() {
     }
 
     internal fun openWeather() = manual {
+        // The UI can still be catching up with the retained browser after a rotation.
+        if (browser.view != null) return@manual
         browser.allowLocationAttempt()
         browser.open()
     }
 
     internal fun refreshPage() = manual {
         browser.allowLocationAttempt()
-        browser.refresh()
+        // Only an explicit user action can leave a non-weather page for Weather.
+        if (browser.manualPage) browser.open() else browser.refresh()
     }
 
     internal fun signIn() = manual {

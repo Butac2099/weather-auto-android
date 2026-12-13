@@ -66,6 +66,9 @@ internal class WeatherBrowser(
 
     @SuppressLint("SetJavaScriptEnabled")
     fun ensureView(): WebView = view ?: WebView(context).also { web ->
+        // The live document stays with the service. Exclude its whole subtree
+        // from the old Activity's view hierarchy snapshot and restoration.
+        web.isSaveFromParentEnabled = false
         web.isSaveEnabled = false
         view = web
         web.settings.apply {
@@ -102,12 +105,14 @@ internal class WeatherBrowser(
 
     fun refresh() {
         val current = view
-        if (current != null && Website.weather(current.url)) {
-            beginLoad()
-            current.reload()
-        } else {
+        if (current == null) {
             open()
+            return
         }
+        // Never replace a live sign-in challenge with the default weather URL.
+        if (manualPage || Website.loginPage(current.url)) return
+        beginLoad()
+        current.reload()
     }
 
     fun goBack(): Boolean {
