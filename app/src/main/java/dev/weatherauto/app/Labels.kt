@@ -41,6 +41,23 @@ internal fun EventKind.label(): Int = when (this) {
     EventKind.LOCATION_FAILED -> R.string.location_failed
     EventKind.LOCATION_DENIED -> R.string.location_denied
     EventKind.LOCATION_UNKNOWN -> R.string.location_unknown
+    EventKind.POLL_FOUND -> R.string.poll_found
+    EventKind.POLL_AFTER_LOCATION -> R.string.poll_after_location
+    EventKind.PREVIOUS -> R.string.previous
+    EventKind.NO_POLL -> R.string.no_poll
+    EventKind.BLOCK_MISSING -> R.string.block_missing
+    EventKind.UNRELATED_PAIR -> R.string.unrelated_pair
+    EventKind.INCOMPLETE_PAIR -> R.string.incomplete_pair
+    EventKind.AMBIGUOUS_POLL -> R.string.ambiguous_poll
+    EventKind.NO_POLL_ID -> R.string.no_poll_id
+    EventKind.UNVERIFIED -> R.string.unverified
+    EventKind.MISMATCH -> R.string.mismatch
+    EventKind.LOCATION_NOT_ALLOWED -> R.string.location_not_allowed
+    EventKind.LOCATION_OFF -> R.string.location_off
+    EventKind.LOCATION_RESTRICTED -> R.string.location_restricted
+    EventKind.LOCATION_MISSING -> R.string.location_missing
+    EventKind.PAGE_CHANGED -> R.string.page_changed
+    EventKind.CYCLE_TIMEOUT -> R.string.cycle_timeout
     EventKind.ATTESTED -> R.string.attested
     EventKind.ANSWER_CLICK -> R.string.answer_click
     EventKind.CONFIRMED -> R.string.confirmed
@@ -61,6 +78,7 @@ internal fun EventKind.label(): Int = when (this) {
 }
 
 internal fun AlarmMode.label(): Int = when (this) {
+    AlarmMode.IMMEDIATE -> R.string.immediate
     AlarmMode.EXACT -> R.string.alarm_exact
     AlarmMode.INEXACT -> R.string.alarm_inexact
     AlarmMode.FAILED -> R.string.alarm_failed

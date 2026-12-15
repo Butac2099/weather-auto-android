@@ -4,15 +4,6 @@ plugins {
     id("com.google.devtools.ksp") version "2.3.15"
 }
 
-val signingVariables = listOf(
-    "WEATHER_AUTO_KEYSTORE", "WEATHER_AUTO_STORE_PASSWORD", "WEATHER_AUTO_KEY_ALIAS",
-    "WEATHER_AUTO_KEY_PASSWORD",
-).associateWith { providers.environmentVariable(it).orNull }
-val signRelease = signingVariables.values.all { !it.isNullOrBlank() }
-require(signRelease || signingVariables.values.all { it.isNullOrBlank() }) {
-    "Provide all four WEATHER_AUTO signing variables or leave all unset."
-}
-
 android {
     namespace = "dev.weatherauto.app"
     compileSdk {
@@ -24,29 +15,13 @@ android {
         applicationId = "dev.weatherauto.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.0"
+        versionCode = 4
+        versionName = "0.2.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    signingConfigs {
-        if (signRelease) {
-            create("distribution") {
-                storeFile = file(signingVariables.getValue("WEATHER_AUTO_KEYSTORE")!!)
-                storePassword = signingVariables.getValue("WEATHER_AUTO_STORE_PASSWORD")
-                keyAlias = signingVariables.getValue("WEATHER_AUTO_KEY_ALIAS")
-                keyPassword = signingVariables.getValue("WEATHER_AUTO_KEY_PASSWORD")
-            }
-        }
-    }
     buildTypes {
-        debug {
-            applicationIdSuffix = ".debug"
-            versionNameSuffix = ".debug"
-        }
-        release {
-            if (signRelease) signingConfig = signingConfigs.getByName("distribution")
-        }
+        debug { applicationIdSuffix = ".debug" }
     }
 
     buildFeatures {

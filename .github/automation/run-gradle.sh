@@ -8,6 +8,16 @@ if ./gradlew "$@" 2>&1 | tee "$output"; then
 else
     status=$?
 fi
+# Retry only transient plugin resolution failures, never tests or compilation.
+if [[ "${GITHUB_ACTIONS:-}" == true ]] && grep -Fq "Plugin [id: 'org.jetbrains.kotlin.plugin.compose'" "$output" &&
+    grep -Fq "was not found in any of the following sources" "$output"; then
+    sleep 5
+    if ./gradlew --refresh-dependencies "$@" 2>&1 | tee "$output"; then
+        exit 0
+    else
+        status=$?
+    fi
+fi
 
 # Surface dependency diagnostics even when Actions log storage is unreachable.
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then

@@ -26,7 +26,7 @@ class WorkflowContractTest(unittest.TestCase):
 
     def test_no_test_job_can_receive_a_deployment_or_write_token(self):
         for config in ({"environment": "release"}, {"permissions": {"contents": "write"}},
-                       {"env": {"KEY": "${{ secrets.WEATHER_AUTO_KEYSTORE_BASE64 }}"}}):
+                       {"env": {"KEY": "${{ secrets.TEST_SECRET }}"}}):
             with self.subTest(config=config):
                 candidate = copy.deepcopy(self.ci)
                 candidate["jobs"]["extra"] = config
@@ -78,6 +78,22 @@ class WorkflowContractTest(unittest.TestCase):
         self.merge["jobs"]["merge"]["concurrency"]["cancel-in-progress"] = True
         with self.assertRaises(ValueError):
             contract.check_merge(self.merge)
+
+    def test_release_requires_checked_artifact(self):
+        spec = contract.workflow(ROOT, "release.yml")
+        contract.check_release(spec)
+        job = spec["jobs"]["release"]
+        job.pop("environment", None)
+        job["steps"] = [step for step in job["steps"] if step.get("name") != "Verify signed Debug APK"]
+        with self.assertRaises(ValueError):
+            contract.check_release(spec)
+
+    def test_debug_publisher_cannot_use_secrets_or_an_environment(self):
+        for config in ({"environment": "release"}, {"env": {"KEY": "${{ secrets.TEST_SECRET }}"}}):
+            spec = contract.workflow(ROOT, "release.yml")
+            spec["jobs"]["release"].update(config)
+            with self.assertRaises(ValueError):
+                contract.check_release(spec)
 
     def test_release_cannot_skip_instrumentation(self):
         self.ci["jobs"]["release"]["needs"].remove("instrumented")

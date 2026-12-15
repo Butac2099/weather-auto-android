@@ -13,6 +13,9 @@ internal enum class Poll { ABSENT, FOUND, THANKS }
 internal enum class Level { INFO, WARNING, ERROR }
 internal enum class EventKind {
     LOCATION_CLICK, LOCATION_OK, LOCATION_FAILED, LOCATION_DENIED, LOCATION_UNKNOWN,
+    POLL_FOUND, POLL_AFTER_LOCATION, PREVIOUS, NO_POLL, NO_POLL_ID, UNVERIFIED, MISMATCH,
+    BLOCK_MISSING, UNRELATED_PAIR, INCOMPLETE_PAIR, AMBIGUOUS_POLL,
+    LOCATION_NOT_ALLOWED, LOCATION_OFF, LOCATION_RESTRICTED, LOCATION_MISSING, PAGE_CHANGED, CYCLE_TIMEOUT,
     ATTESTED, ANSWER_CLICK, CONFIRMED, ANSWER_FAILED,
     START, STOP, PLANNED, CHECK, PAGE, OFFLINE, ERROR, DELAY, PROTECTION, CONNECTED, DISCONNECTED, SESSION_CLEARED, BUSY,
 }
@@ -24,9 +27,7 @@ internal data class PageSample(
     val webViewVisible: Boolean = false,
     val focused: Boolean = false,
     val guard: StopReason? = null,
-    val eligible: Boolean = false,
-    val canObserve: Boolean = false,
-    val matches: Boolean = false,
+    val diagnostic: EventKind? = null,
 )
 
 internal object Website {

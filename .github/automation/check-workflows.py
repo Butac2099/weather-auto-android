@@ -137,6 +137,33 @@ def check_merge(doc):
     required_steps(dispatch, ("Dispatch Android CI for the merged commit",))
 
 
+def check_release(spec):
+    require(set(triggers(spec)) == {"workflow_call"}, "Release requires the main CI workflow")
+    job = spec["jobs"]["release"]
+    require("refs/heads/main" in job.get("if", ""), "Release requires main")
+    common = ("Pin the checked commit", "Verify version and publication state")
+    publish = "Publish verified APK and checksum"
+    require("environment" not in job, "Do not request deployment credentials")
+    require(set(spec["jobs"]) == {"release"} and spec.get("permissions") == {},
+            "Unexpected release jobs or default permissions")
+    require(job.get("permissions") == {"contents": "write", "actions": "read"}
+            and not re.search(r"\bsecrets\s*[.\[]", repr(spec)), "Debug release requires no secrets")
+    actions = ("Download checked Debug APK", "Verify signed Debug APK", publish)
+    commands = {
+        actions[0]: 'gh run download "$GITHUB_RUN_ID" --name "WeatherAuto-debug-$GITHUB_RUN_ID" --dir checked',
+        actions[1]: '.github/automation/prepare-debug.sh checked/app-debug.apk "dist/$APK_NAME"',
+    }
+    order = [step.get("name") for step in job["steps"]]
+    for step in job["steps"]:
+        name = step.get("name")
+        if name in commands:
+            require(step.get("run") == commands[name] and step.get("if") == "steps.plan.outputs.skip == 'false'",
+                    f"Unexpected command or condition: {name}")
+    require([name for name in order if name in common + actions] == list(common + actions),
+            "Verify the exact Debug artifact before publication")
+    required_steps(job, common + actions, conditional=actions)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("candidate", nargs="?", type=Path, default=Path("."))
@@ -144,13 +171,7 @@ def main():
     check_ci(workflow(args.candidate, "android.yml"))
     check_merge(workflow(args.candidate, "trusted-pr-merge.yml"))
     spec = workflow(args.candidate, "release.yml")
-    require(set(triggers(spec)) == {"workflow_call"}, "Signer must be invoked by the main CI workflow")
-    job = spec["jobs"]["release"]
-    require(job.get("environment") == "release" and "refs/heads/main" in job.get("if", ""),
-            "Release must use the protected main environment")
-    required_steps(job, ("Pin the checked commit", "Verify version and publication state",
-                         "Build unsigned release", "Sign and verify release APK", "Publish verified APK and checksum"),
-                   conditional=("Build unsigned release", "Sign and verify release APK", "Publish verified APK and checksum"))
+    check_release(spec)
     print("Candidate workflow contract verified.")
 
 

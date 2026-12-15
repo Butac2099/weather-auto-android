@@ -28,6 +28,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -39,6 +40,8 @@ import org.junit.rules.TestRule
 class WeatherInstrumentedTest {
     @get:Rule(order = 0)
     val notifications = TestRule { base, description ->
+        // These tests exercise an already configured device, without system UI over the fixtures.
+        runBlocking { Settings(InstrumentationRegistry.getInstrumentation().targetContext).finishSetup() }
         if (Build.VERSION.SDK_INT >= 33) GrantPermissionRule.grant(Manifest.permission.POST_NOTIFICATIONS).apply(base, description)
         else base
     }
@@ -51,9 +54,20 @@ class WeatherInstrumentedTest {
         compose.onNodeWithText(title(R.string.dashboard)).performClick()
         val start = title(R.string.start)
         compose.waitUntil(10_000) { compose.onAllNodes(hasText(start) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        lateinit var service: WeatherService
+        compose.activityRule.scenario.onActivity {
+            service = checkNotNull(it.session.service)
+            service.browser.ensureView().settings.blockNetworkLoads = true
+        }
+        val started = System.currentTimeMillis()
         compose.onNodeWithText(start).performClick()
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText(title(R.string.monitor_running)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.waitUntil("Immediate dispatch without waiting ten minutes", 10_000) {
+            service.state.value.alarmMode == AlarmMode.IMMEDIATE || runBlocking {
+                (service.application as WeatherApplication).journal.recent(started).any { it.alarmMode == AlarmMode.IMMEDIATE }
+            }
         }
         compose.onNodeWithText(title(R.string.stop)).performClick()
         compose.waitUntil(10_000) {
@@ -87,6 +101,17 @@ class WeatherInstrumentedTest {
             assertEquals(EventKind.OFFLINE, database.journal().recent(0).single().kind)
             database.journal().clear()
             assertTrue(database.journal().recent(0).isEmpty())
+            listOf(EventKind.CHECK, EventKind.PAGE, EventKind.PREVIOUS, EventKind.LOCATION_CLICK,
+                EventKind.LOCATION_OK, EventKind.POLL_AFTER_LOCATION, EventKind.ANSWER_CLICK, EventKind.CONFIRMED,
+                EventKind.PAGE, EventKind.NO_POLL).forEach {
+                database.journal().record(JournalEvent(kind = it, poll = Poll.THANKS.takeIf { _ -> it == EventKind.PAGE }))
+            }
+            val counts = database.journal().counts(0).first()
+            assertEquals(DailyCounts(checks = 1, polls = 1, previous = 1, requests = 1, located = 1,
+                afterLocation = 1, sent = 1, confirmations = 1, skipped = 1), counts)
+            val id = java.util.UUID.randomUUID().toString()
+            assertTrue(Settings(context).reservePoll(id))
+            assertFalse(Settings(context).reservePoll(id))
             Settings(context).selectScreen("JOURNAL")
             assertEquals("JOURNAL", Settings(context).selectedScreen())
             Settings(context).selectScreen("HOME")
@@ -253,7 +278,7 @@ class WeatherInstrumentedTest {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    @Test fun forecastObservationAllowsOneMatchingPollAndRequiresFreshThanks() {
+    @Test fun dynamicOvercastPollRequiresUnchangedWeatherAndFreshThanks() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val probe = instrumentation.targetContext.assets.open("page-probe.js").bufferedReader().use { it.readText().trim() }
         val html = instrumentation.context.assets.open("auto-poll.html").bufferedReader().use { it.readText() }
@@ -282,16 +307,36 @@ class WeatherInstrumentedTest {
             assertTrue(done.await(5, TimeUnit.SECONDS))
             return result.get()
         }
-        fun action(name: String) = JSONObject(evaluate(probe.removeSuffix("()") + "('$name')")).getString("action")
+        fun read(name: String) = JSONObject(evaluate(probe.removeSuffix("()") + "('$name')"))
+        fun action(name: String) = read(name).getString("action")
         try {
             assertTrue(loaded.await(10, TimeUnit.SECONDS))
-            assertTrue(JSONObject(evaluate(probe)).getBoolean("canObserve"))
-            assertEquals("armed", action("attest"))
-            evaluate("document.querySelector('section').hidden = false")
-            assertTrue(JSONObject(evaluate(probe)).getBoolean("eligible"))
-            evaluate("document.querySelector('.weather-now').innerText = 'Snow'")
+            assertEquals("ABSENT", JSONObject(evaluate(probe)).getString("poll"))
+            val initial = read("snapshot")
+            assertEquals("clicked", action("locate"))
+            assertEquals("skipped", action("locate"))
+            assertEquals("1", evaluate("window.locates"))
+            evaluate("""
+                document.querySelector('header span').innerText = 'Округ Северный';
+                document.querySelector('.weather-now').setAttribute('aria-busy', 'true');
+            """.trimIndent())
+            val loading = read("snapshot")
+            assertFalse(loading.getBoolean("stable"))
+            assertNotEquals(initial.getString("region"), loading.getString("region"))
+            assertEquals(initial.getString("forecast"), loading.getString("forecast"))
+            evaluate("""
+                document.querySelector('[data-testid=temperature]').innerText = '−2°';
+                document.querySelector('.weather-now').removeAttribute('aria-busy');
+                document.querySelector('#choices').hidden = false;
+            """.trimIndent())
+            val refreshed = read("snapshot")
+            assertTrue(refreshed.getBoolean("stable"))
+            assertNotEquals(initial.getString("forecast"), refreshed.getString("forecast"))
+            assertEquals("FOUND", JSONObject(evaluate(probe)).getString("poll"))
+            assertTrue(refreshed.getBoolean("eligible"))
+            evaluate("document.querySelector('[data-testid=condition]').innerText = 'Снег'")
             assertEquals("skipped", action("auto"))
-            evaluate("document.querySelector('.weather-now').innerText = 'Rain'")
+            evaluate("document.querySelector('[data-testid=condition]').innerText = 'Пасмурно'")
             assertEquals("clicked", action("auto"))
             assertEquals("pending", action("result"))
             assertEquals("skipped", action("auto"))
@@ -307,6 +352,10 @@ class WeatherInstrumentedTest {
     }
 
     @Test fun readOnlyPageProbeUsesRealWebViewAndLocalFixtures() {
+        assertEquals("FOUND", inspect("overcast.html").getString("poll"))
+        val unrelated = inspect("other-pair.html")
+        assertEquals("ABSENT", unrelated.getString("poll"))
+        assertEquals("UNRELATED_PAIR", unrelated.getString("diagnostic"))
         assertEquals("FOUND", inspect("poll.html").getString("poll"))
         assertEquals("THANKS", inspect("thanks.html").getString("poll"))
         assertEquals("ABSENT", inspect("no-poll.html").getString("poll"))

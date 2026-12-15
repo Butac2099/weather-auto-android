@@ -16,13 +16,14 @@ expected = {
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+    "android.permission.FOREGROUND_SERVICE_LOCATION",
 }
 assert permissions == expected
 assert root.find("application").get(android + "allowBackup") == "false"
 assert root.find("application").get(android + "usesCleartextTraffic") == "false"
 service = root.find("./application/service")
 assert service.get(android + "exported") == "false"
-assert service.get(android + "foregroundServiceType") == "specialUse"
+assert service.get(android + "foregroundServiceType") == "specialUse|location"
 assert service.find("property").get(android + "name") == "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
 
 files = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"]).decode().split("\0")

@@ -19,6 +19,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal class WeatherBrowser(
     private val context: Context,
@@ -36,25 +39,24 @@ internal class WeatherBrowser(
     private var generation = 0L
     private var probing = false
     private var locationVisible = false
-    val manualPage get() = view != null && Website.origin(view?.url) == null
+    val manualPage get() = view?.url != null && Website.origin(view?.url) == null
     val visibleWeather get() = locationVisible && view?.isShown == true && Website.origin(view?.url) != null && !loading
-    val canTryLocation get() = visibleWeather && !locationAttempted && view?.hasWindowFocus() == true
-    private var locationAttempted = false
-    private val callbacks = android.os.Handler(android.os.Looper.getMainLooper())
+    private var scheduledOrigin: String? = null
 
-    fun allowLocationAttempt() {
-        locationAttempted = false
+    fun scheduledLocation(origin: String?) {
+        scheduledOrigin = origin
+        location.scheduled(origin)
+        view?.settings?.setGeolocationEnabled(locationVisible || origin != null)
     }
 
     fun setLocationVisible(visible: Boolean) {
         locationVisible = visible
         location.visible(visible)
-        view?.settings?.setGeolocationEnabled(visible)
+        view?.settings?.setGeolocationEnabled(visible || scheduledOrigin != null)
     }
 
     private val chrome = object : WebChromeClient() {
         override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
-            if (Website.weatherOrigin(origin, view?.url) != null) locationAttempted = true
             location.request(origin, callback)
         }
 
@@ -84,6 +86,14 @@ internal class WeatherBrowser(
             web.settings.safeBrowsingEnabled = true
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
+        // A check can start from Home before Compose has ever attached this WebView.
+        // Give the document a viewport for layout, leaving visibility and focus untouched.
+        val display = context.resources.displayMetrics
+        web.measure(
+            View.MeasureSpec.makeMeasureSpec(display.widthPixels, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(display.heightPixels, View.MeasureSpec.EXACTLY),
+        )
+        web.layout(0, 0, web.measuredWidth, web.measuredHeight)
         web.webViewClient = client
         web.webChromeClient = chrome
     }
@@ -111,6 +121,7 @@ internal class WeatherBrowser(
         }
         // Never replace a live sign-in challenge with the default weather URL.
         if (manualPage || Website.loginPage(current.url)) return
+        if (current.url == null) return open()
         beginLoad()
         current.reload()
     }
@@ -150,7 +161,6 @@ internal class WeatherBrowser(
 
     fun close() {
         location.cancel()
-        callbacks.removeCallbacksAndMessages(null)
         val old = view ?: return
         view = null
         ended()
@@ -159,13 +169,19 @@ internal class WeatherBrowser(
         old.destroy()
     }
 
+    private fun diagnostic(data: JSONObject): EventKind? = when (data.optString("diagnostic")) {
+        "BLOCK_MISSING" -> EventKind.BLOCK_MISSING
+        "UNRELATED_PAIR" -> EventKind.UNRELATED_PAIR
+        "INCOMPLETE_PAIR" -> EventKind.INCOMPLETE_PAIR
+        "AMBIGUOUS_POLL" -> EventKind.AMBIGUOUS_POLL
+        else -> null
+    }
+
     private fun parse(value: String): PageSample? = runCatching {
         val sample = JSONObject(value)
         PageSample(
-            eligible = sample.optBoolean("eligible"),
-            canObserve = sample.optBoolean("canObserve"),
-            matches = sample.optBoolean("matches"),
             poll = Poll.valueOf(sample.getString("poll")),
+            diagnostic = diagnostic(sample),
             ready = sample.getBoolean("ready"),
             visible = sample.getBoolean("visible"),
             focused = sample.getBoolean("focused"),
@@ -173,32 +189,39 @@ internal class WeatherBrowser(
         )
     }.getOrNull()
 
-    fun act(action: String, result: (String) -> Unit) {
-        val web = view ?: return result("skipped")
-        if (!visibleWeather || !web.hasWindowFocus()) return result("skipped")
-        if (action == "locate") {
-            if (locationAttempted) return result("skipped")
-            locationAttempted = true
-        }
-        val marker = generation
+    suspend fun probe(action: String): CyclePage? {
+        val web = view ?: return null
         val url = web.url
+        if (loading || Website.origin(url) == null) return null
+        val marker = generation
         val command = script.trimEnd().removeSuffix("()") + "(" + JSONObject.quote(action) + ")"
-        var completed = false
-        val timeout = Runnable {
-            completed = true
-            result("timeout")
+        val raw = withTimeoutOrNull(3_000) {
+            suspendCancellableCoroutine<String?> { continuation ->
+                web.evaluateJavascript(command) { continuation.resume(it) }
+            }
+        } ?: return null
+        if (view !== web || marker != generation || web.url != url) return null
+        val sample = parse(raw) ?: return null
+        sample.guard?.let {
+            if (it == StopReason.AUTH) guard(it) else blocked(it)
+            return null
         }
-        callbacks.postDelayed(timeout, 3000)
-        web.evaluateJavascript(command) { raw ->
-            if (completed) return@evaluateJavascript
-            callbacks.removeCallbacks(timeout)
-            if (view !== web || marker != generation || web.url != url) return@evaluateJavascript result("changed")
-            val reply = runCatching { JSONObject(raw) }.getOrNull()
-            val reason = reply?.optString("guard")?.let { name -> StopReason.entries.find { it.name == name } }
-            if (reason == StopReason.AUTH) guard(reason)
-            else if (reason != null) blocked(reason)
-            result(reply?.optString("action") ?: "failed")
-        }
+        if (!sample.ready) return null
+        val data = JSONObject(raw)
+        if (!data.has("stable")) return null
+        val point = Point(data.optDouble("latitude"), data.optDouble("longitude"))
+        return CyclePage(
+            diagnostic = sample.diagnostic,
+            refreshed = data.optBoolean("refreshed"),
+            poll = sample.poll, stable = data.optBoolean("stable"),
+            region = data.optString("region"), forecast = data.optString("forecast"),
+            siteLocated = data.optBoolean("siteLocated"), siteFailed = data.optBoolean("siteFailed"),
+            eligible = data.optBoolean("eligible"),
+            pollId = data.optString("pollId").takeUnless { data.isNull("pollId") },
+            condition = data.optString("condition"),
+            temperature = data.optDouble("temperature").takeIf { it.isFinite() },
+            point = point.takeIf { it.valid() }, action = data.optString("action"),
+        )
     }
 
     fun observe(load: Long? = null) {

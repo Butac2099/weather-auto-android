@@ -5,6 +5,8 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import java.security.MessageDigest
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Dao
 import androidx.room.Database
@@ -55,6 +57,14 @@ internal data class DailyCounts(
     val polls: Int = 0,
     val errors: Int = 0,
     val confirmations: Int = 0,
+    val planned: Int = 0,
+    val requests: Int = 0,
+    val located: Int = 0,
+    val afterLocation: Int = 0,
+    val sent: Int = 0,
+    val previous: Int = 0,
+    val skipped: Int = 0,
+    val delayed: Int = 0,
     val lastCheck: Long? = null,
 )
 
@@ -68,9 +78,19 @@ internal abstract class Journal {
 
     @Query("""
         SELECT COUNT(CASE WHEN kind = 'CHECK' THEN 1 END) AS checks,
-            COUNT(CASE WHEN kind = 'PAGE' AND poll = 'FOUND' THEN 1 END) AS polls,
-            COUNT(CASE WHEN kind IN ('ERROR','ANSWER_FAILED','LOCATION_FAILED') THEN 1 END) AS errors,
+            COUNT(CASE WHEN kind IN ('POLL_FOUND','POLL_AFTER_LOCATION') THEN 1 END) AS polls,
+            COUNT(CASE WHEN level = 'ERROR' AND (kind != 'CHECK' OR loadResult = 'NO_WAKE_LOCK') THEN 1 END) AS errors,
             COUNT(CASE WHEN kind = 'CONFIRMED' THEN 1 END) AS confirmations,
+            COUNT(CASE WHEN kind = 'PLANNED' THEN 1 END) AS planned,
+            COUNT(CASE WHEN kind = 'LOCATION_CLICK' THEN 1 END) AS requests,
+            COUNT(CASE WHEN kind = 'LOCATION_OK' THEN 1 END) AS located,
+            COUNT(CASE WHEN kind = 'POLL_AFTER_LOCATION' THEN 1 END) AS afterLocation,
+            COUNT(CASE WHEN kind = 'ANSWER_CLICK' THEN 1 END) AS sent,
+            COUNT(CASE WHEN kind = 'PREVIOUS' THEN 1 END) AS previous,
+            COUNT(CASE WHEN kind IN ('OFFLINE','BUSY','NO_POLL','NO_POLL_ID','UNVERIFIED','MISMATCH',
+                'LOCATION_OFF','LOCATION_RESTRICTED','LOCATION_MISSING','LOCATION_UNKNOWN','LOCATION_FAILED',
+                'PAGE_CHANGED','CYCLE_TIMEOUT','LOCATION_NOT_ALLOWED') THEN 1 END) AS skipped,
+            COUNT(CASE WHEN kind = 'DELAY' THEN 1 END) AS delayed,
             MAX(CASE WHEN kind = 'CHECK' THEN actual END) AS lastCheck
         FROM events WHERE time >= :start
     """)
@@ -118,19 +138,40 @@ internal class Settings(context: Context) {
     private val lastStop = stringPreferencesKey("last_stop")
     private val screen = stringPreferencesKey("screen")
 
-    private val answerKey = booleanPreferencesKey("auto_answer")
-    val autoAnswer = store.data.map { it[answerKey] == true }
+    private val setup = booleanPreferencesKey("initial_permissions_checked")
 
-    suspend fun setAutoAnswer(enabled: Boolean) {
-        store.edit { it[answerKey] = enabled }
+    suspend fun needsSetup() = store.data.first()[setup] != true
+
+    suspend fun finishSetup() {
+        store.edit { it[setup] = true }
+    }
+
+    private val attempted = stringSetPreferencesKey("attempted_polls")
+
+    // Commit the reservation before touching the page, including for uncertain outcomes.
+    suspend fun reservePoll(id: String): Boolean {
+        val digest = MessageDigest.getInstance("SHA-256").digest(id.toByteArray()).joinToString("") { "%02x".format(it) }
+        var added = false
+        store.edit {
+            val existing = it[attempted].orEmpty()
+            if (digest !in existing) {
+                it[attempted] = existing + digest
+                added = true
+            }
+        }
+        return added
     }
 
     val stopReason = store.data.map { state -> state[lastStop]?.let { runCatching { StopReason.valueOf(it) }.getOrNull() } }
 
     private val locationPrefix = "weather_geolocation_"
-    private fun locationKey(origin: String) = booleanPreferencesKey(locationPrefix + origin)
+    // A grant for a visible page in 0.2.0 did not cover monitoring.
+    private fun locationKey(origin: String) = booleanPreferencesKey(locationPrefix + "monitor_" + origin)
 
-    suspend fun locationDecision(origin: String) = store.data.first()[locationKey(origin)]
+    suspend fun locationDecision(origin: String): Boolean? {
+        val values = store.data.first()
+        return values[locationKey(origin)] ?: values[booleanPreferencesKey(locationPrefix + origin)]?.takeIf { !it }
+    }
 
     suspend fun setLocationDecision(origin: String, allowed: Boolean) {
         store.edit { it[locationKey(origin)] = allowed }
@@ -171,14 +212,23 @@ class WeatherApplication : Application() {
 }
 
 internal fun exportCsv(events: List<JournalEvent>): String = buildString {
-    appendLine("time,event,level,planned,actual,delay_ms,load_ms,visible,webview_visible,focused,ready,online,poll,stop_reason,problem,doze,power_save,screen_on,location_access,alarm_mode,wake_lock_ms,battery_percent,load_result")
+    appendLine("time,event,level,planned,actual,delay_ms,load_ms,visible,webview_visible,focused,ready,online,poll,stop_reason,problem,doze,power_save,screen_on,location_access,alarm_mode,wake_lock_ms,battery_percent,load_result,delay_context")
     events.forEach { event ->
         appendLine(listOf(
             Instant.ofEpochMilli(event.time), event.kind, event.level,
             event.planned?.let(Instant::ofEpochMilli), event.actual?.let(Instant::ofEpochMilli),
             event.delay, event.load, event.visible, event.webViewVisible, event.focused, event.ready, event.online,
             event.poll, event.reason, event.problem, event.doze, event.powerSave, event.screenOn,
-            event.locationAccess, event.alarmMode, event.wakeLockMs, event.batteryPercent, event.loadResult,
+            event.locationAccess, event.alarmMode, event.wakeLockMs, event.batteryPercent, event.loadResult, event.delayContext(),
         ).joinToString(",") { it?.toString().orEmpty() })
     }
+}
+
+// Android reports the state at delivery, not the exact cause of a late alarm.
+internal fun JournalEvent.delayContext(): String? = when {
+    kind != EventKind.DELAY -> null
+    doze == true -> "DOZE"
+    powerSave == true -> "POWER_SAVE"
+    alarmMode == AlarmMode.INEXACT -> "INEXACT"
+    else -> "UNKNOWN"
 }
