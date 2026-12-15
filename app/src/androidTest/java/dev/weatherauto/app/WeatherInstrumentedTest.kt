@@ -278,7 +278,7 @@ class WeatherInstrumentedTest {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    @Test fun dynamicOvercastPollRequiresUnchangedWeatherAndFreshThanks() {
+    @Test fun dynamicOvercastPollIgnoresWeatherChangesAndRequiresFreshThanks() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val probe = instrumentation.targetContext.assets.open("page-probe.js").bufferedReader().use { it.readText().trim() }
         val html = instrumentation.context.assets.open("auto-poll.html").bufferedReader().use { it.readText() }
@@ -335,8 +335,6 @@ class WeatherInstrumentedTest {
             assertEquals("FOUND", JSONObject(evaluate(probe)).getString("poll"))
             assertTrue(refreshed.getBoolean("eligible"))
             evaluate("document.querySelector('[data-testid=condition]').innerText = 'Снег'")
-            assertEquals("skipped", action("auto"))
-            evaluate("document.querySelector('[data-testid=condition]').innerText = 'Пасмурно'")
             assertEquals("clicked", action("auto"))
             assertEquals("pending", action("result"))
             assertEquals("skipped", action("auto"))

@@ -2,7 +2,7 @@ package dev.weatherauto.app
 
 import kotlinx.coroutines.delay
 
-/** A short-lived snapshot. Text, coordinates and site identifiers must never reach the journal. */
+/** A short-lived snapshot. Text and site identifiers must never reach the journal. */
 internal data class CyclePage(
     val poll: Poll,
     val diagnostic: EventKind? = null,
@@ -12,50 +12,28 @@ internal data class CyclePage(
     val forecast: String = "",
     val siteLocated: Boolean = false,
     val siteFailed: Boolean = false,
-    val eligible: Boolean = false,
     val pollId: String? = null,
-    val condition: String = "",
-    val temperature: Double? = null,
-    val point: Point? = null,
     val action: String = "skipped",
 )
-
-internal enum class Evidence { MATCH, MISMATCH, UNKNOWN }
 
 /** Called only inside the service's single scheduled check and wake-lock deadline. */
 internal class WeatherCycle(
     private val probe: suspend (String) -> CyclePage?,
     private val locationProblem: suspend () -> EventKind?,
-    private val verify: suspend (CyclePage) -> Evidence,
     private val reserve: suspend (String) -> Boolean,
     private val log: (EventKind) -> Unit,
 ) {
     suspend fun run() {
         delay(5_000)
-        var last: CyclePage? = null
-        repeat(12) {
-            val page = probe("snapshot")
-            if (page != null && page == last && (page.stable || page.poll == Poll.THANKS)) {
-                page.diagnostic?.let(log)
-                when (page.poll) {
-                    Poll.THANKS -> {
-                        previous(page)
-                        locate(alreadyAcknowledged = true)
-                    }
-                    Poll.FOUND -> handle(page, afterLocation = false)
-                    Poll.ABSENT -> locate()
-                }
-                return
+        val page = probe("snapshot") ?: return log(EventKind.PAGE_CHANGED)
+        page.diagnostic?.let(log)
+        when (page.poll) {
+            Poll.FOUND -> handle(page, afterLocation = false)
+            Poll.THANKS -> {
+                previous(page)
+                locate(alreadyAcknowledged = true)
             }
-            last = page
-            delay(500)
-        }
-        last?.diagnostic?.let(log)
-        when (last?.poll) {
             Poll.ABSENT -> locate()
-            Poll.THANKS -> previous(checkNotNull(last))
-            Poll.FOUND -> handle(checkNotNull(last).copy(eligible = false), afterLocation = false)
-            else -> log(EventKind.PAGE_CHANGED)
         }
     }
 
@@ -83,9 +61,16 @@ internal class WeatherCycle(
         repeat(24) {
             delay(500)
             val page = probe("snapshot")
+            val moved = page != null && (page.region.isNotBlank() && page.region != before.region ||
+                page.siteLocated && !before.siteLocated)
+            val updated = page != null && (page.refreshed || page.forecast != before.forecast)
+            // The site can render a survey without changing the displayed district.
+            if (page?.poll == Poll.FOUND && page.stable) {
+                if (moved && updated) log(EventKind.LOCATION_OK)
+                return handle(page, afterLocation = true)
+            }
             if (page?.siteFailed == true) return log(EventKind.LOCATION_FAILED)
-            val moved = page != null && (page.region.isNotBlank() && page.region != before.region || page.siteLocated && !before.siteLocated)
-            if (page == null || !page.stable || !moved || (!page.refreshed && page.forecast == before.forecast)) {
+            if (page == null || !page.stable || !moved || !updated) {
                 last = null
                 stableReads = 0
             } else if (page == last) {
@@ -94,7 +79,7 @@ internal class WeatherCycle(
                 page.diagnostic?.let(log)
                 log(EventKind.LOCATION_OK)
                 when (page.poll) {
-                    Poll.FOUND -> handle(page, afterLocation = true)
+                    Poll.FOUND -> return handle(page, afterLocation = true)
                     Poll.THANKS -> if (!alreadyAcknowledged) previous(page)
                     Poll.ABSENT -> log(EventKind.NO_POLL)
                 }
@@ -109,17 +94,7 @@ internal class WeatherCycle(
 
     private suspend fun handle(page: CyclePage, afterLocation: Boolean) {
         log(if (afterLocation) EventKind.POLL_AFTER_LOCATION else EventKind.POLL_FOUND)
-        if (page.pollId == null) return log(EventKind.NO_POLL_ID)
-        if (!page.eligible) return log(EventKind.UNVERIFIED)
-        locationProblem()?.let { return log(it) }
-        when (verify(page)) {
-            Evidence.UNKNOWN -> return log(EventKind.UNVERIFIED)
-            Evidence.MISMATCH -> return log(EventKind.MISMATCH)
-            Evidence.MATCH -> Unit
-        }
-        locationProblem()?.let { return log(it) }
-        if (!reserve(page.pollId)) return log(EventKind.PREVIOUS)
-        // The script rechecks node identity, question, forecast, URL and absence of thanks.
+        if (page.pollId != null && !reserve(page.pollId)) return log(EventKind.PREVIOUS)
         if (probe("auto")?.action != "clicked") return log(EventKind.PAGE_CHANGED)
         log(EventKind.ANSWER_CLICK)
         repeat(12) {

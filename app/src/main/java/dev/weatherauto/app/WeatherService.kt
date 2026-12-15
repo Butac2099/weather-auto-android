@@ -70,7 +70,6 @@ class WeatherService : Service() {
     private var callbackRegistered = false
 
     private var locationForeground = false
-    private val evidence by lazy { WeatherEvidence(this) }
     private val location: BrowserLocation by lazy {
         BrowserLocation(this, scope, settings, document = { browser.view?.url }, onDecision = { granted ->
             if (!granted) record(JournalEvent(kind = EventKind.LOCATION_DENIED, level = Level.WARNING))
@@ -107,7 +106,6 @@ class WeatherService : Service() {
                     }
                 }
             },
-            verify = evidence::check,
             reserve = settings::reservePoll,
             log = ::cycleEvent,
         ).run()
@@ -351,7 +349,7 @@ class WeatherService : Service() {
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: java.io.IOException) {
-            cycleEvent(EventKind.UNVERIFIED)
+            cycleEvent(EventKind.PAGE_CHANGED)
         } catch (_: SecurityException) {
             cycleEvent(EventKind.LOCATION_RESTRICTED)
         } catch (_: RuntimeException) {

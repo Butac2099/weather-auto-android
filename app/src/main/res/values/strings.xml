@@ -156,6 +156,6 @@
     <string name="ambiguous_poll">Multiple possible surveys</string>
     <string name="no_poll_id">Survey has no stable identifier. Skipped to prevent duplicates</string>
     <string name="immediate">First check on start</string>
-    <string name="setup_info">Weather Auto checks the weather and may answer matching surveys automatically. Allow yandex.ru to use your location during checks, including when the screen is off? Nearby station reports are checked locally using the NOAA METAR feed. Android may also ask for notification and alarm permissions.</string>
+    <string name="setup_info">Weather Auto automatically presses Yes on weather surveys. Allow yandex.ru to use your location when no survey appears, including with the screen off?</string>
     <string name="delay_unknown">Android did not report the cause of delay</string>
 </resources>

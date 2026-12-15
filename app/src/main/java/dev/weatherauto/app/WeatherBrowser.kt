@@ -209,18 +209,14 @@ internal class WeatherBrowser(
         if (!sample.ready) return null
         val data = JSONObject(raw)
         if (!data.has("stable")) return null
-        val point = Point(data.optDouble("latitude"), data.optDouble("longitude"))
         return CyclePage(
             diagnostic = sample.diagnostic,
             refreshed = data.optBoolean("refreshed"),
             poll = sample.poll, stable = data.optBoolean("stable"),
             region = data.optString("region"), forecast = data.optString("forecast"),
             siteLocated = data.optBoolean("siteLocated"), siteFailed = data.optBoolean("siteFailed"),
-            eligible = data.optBoolean("eligible"),
             pollId = data.optString("pollId").takeUnless { data.isNull("pollId") },
-            condition = data.optString("condition"),
-            temperature = data.optDouble("temperature").takeIf { it.isFinite() },
-            point = point.takeIf { it.valid() }, action = data.optString("action"),
+            action = data.optString("action"),
         )
     }
 

@@ -18,6 +18,7 @@
         if (shown(node) && (node.onclick || getComputedStyle(node).cursor === "pointer")) buttons.push(node);
     }
     const compactLabel = node => normalize(node.innerText)
+        .replace(/\s*спасибо!?$/, "")
         .replace(/\s*да\s*нет\s*$/, "")
         .replace(/^[+−-]?\d{1,2}\s*°\s*/, "").trim();
     const surveyQuestion = /^(?:как(?:ая)? .{0,30}погод[аы]|.{0,50}(?:погода|прогноз) (?:верн[аы]?|совпадает|соответствует).{0,20})\?$/;
@@ -97,15 +98,6 @@
     const place = single(document, '[data-testid="location-name"],.header-title__title,[class*="LocationName"]') ||
         single(document, '[role="search"] input,header input[type="search"]');
     const placeName = normalize(place?.innerText || place?.value);
-    const condition = single(block, '[data-testid="condition"],.link__condition,.fact__condition,[class*="ConditionText"]');
-    const temp = single(block, '[data-testid="temperature"],.fact__temp .temp__value,[class*="TemperatureValue"]');
-    const number = value => /^[+-]?\d{1,3}(?:\.\d+)?$/.test(value || "") ? Number(value) : null;
-    const params = new URLSearchParams(location.search);
-    const latitude = number(block?.dataset.lat || params.get("lat"));
-    const longitude = number(block?.dataset.lon || params.get("lon"));
-    const description = normalize(condition?.innerText) || (conditions.test(pair?.label) ? pair.label : "");
-    const degrees = normalize(block?.innerText).match(/[+−-]?\d{1,2}\s*°/g);
-    const temperature = number(normalize(temp?.innerText || (degrees?.length === 1 && degrees[0])).replace("−", "-").replace(/\s*°\s*[cс]?$/, ""));
     const loading = !!block?.closest('[aria-busy="true"]') ||
         !!block?.querySelector('[aria-busy="true"],[data-loading="true"],[role="progressbar"]');
     // Return only a change marker for the site location and weather text.
@@ -114,28 +106,19 @@
         for (const ch of value) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) | 0;
         return value ? String(hash) : "";
     };
-    const region = placeName || (latitude !== null && longitude !== null) ? marker(JSON.stringify([placeName, latitude, longitude])) : "";
+    const region = marker(placeName);
     const forecast = marker(normalize(normalize(block?.innerText).replace(/спасибо!|да\s*нет/g, "")));
     const refreshed = !!block && !!document.__weatherBaseline && document.__weatherBaseline !== block;
     const siteLocated = /местоположение определено|геопозиция определена/.test(status);
     const siteFailed = /не удалось определить|местоположение недоступно|доступ к геолокации запрещ/.test(status);
-    const stable = !!forecast && !loading && (!!description || temperature !== null);
+    const stable = !loading && (found || !!forecast);
     const box = pair?.box || thanks?.closest(scope);
     const target = pair?.yes;
-    const implicit = conditions.test(pair?.label);
-    const relevant = pair && (question.test(pair.label) || (implicit && block?.contains(box) && description === pair.label));
     const id = box?.closest("[data-poll-id]")?.dataset.pollId || box?.dataset.surveyId ||
         box?.dataset.questionId || box?.dataset.voteId || target?.dataset.pollId;
     const pollId = /^[a-zA-Z0-9._:-]{1,128}$/.test(id || "") ? id : null;
-    const eligible = !!(stable && !siteFailed && !acknowledgements.length && !document.__weatherAnswered && relevant &&
-        enabled(target) && enabled(pair.no) && pollId && conditions.test(description) && temperature !== null &&
-        latitude !== null && longitude !== null);
-    const fingerprint = JSON.stringify([location.pathname, region, forecast, pollId, description, temperature, normalize(box?.innerText)]);
-    Object.assign(sample, {stable, refreshed, region, forecast, siteLocated, siteFailed, eligible, pollId,
-        condition: description.slice(0, 64), temperature, latitude, longitude});
-    if (action === "snapshot") {
-        document.__weatherCandidate = eligible ? {target, fingerprint} : null;
-    }
+    const eligible = !!target && enabled(target) && !document.__weatherAnswered;
+    Object.assign(sample, {stable, refreshed, region, forecast, siteLocated, siteFailed, eligible, pollId});
     if (action === "locate" && !found && !document.__weatherLocated) {
         const matches = buttons.filter(button => enabled(button) && (
             [button.innerText, button.title, button.getAttribute("aria-label"), button.querySelector("svg title")?.textContent]
@@ -154,16 +137,15 @@
             sample.action = "clicked";
         }
     }
-    if (action === "auto" && eligible && document.__weatherCandidate?.target === target &&
-        document.__weatherCandidate.fingerprint === fingerprint) {
-        document.__weatherAnswered = box;
+    if (action === "auto" && eligible) {
+        document.__weatherAnswered = {box, hadThanks: acknowledgements.some(node => box.contains(node))};
         target.click();
         sample.action = "clicked";
     }
     if (action === "result") {
         const answered = document.__weatherAnswered;
-        sample.action = answered?.isConnected && !found && acknowledgements.some(element =>
-            answered.contains(element) && shown(element) && exact(element, ["спасибо!"])) ? "confirmed" : "pending";
+        sample.action = answered?.box.isConnected && !answered.hadThanks && !found && acknowledgements.some(element =>
+            answered.box.contains(element) && exact(element, ["спасибо!"])) ? "confirmed" : "pending";
     }
     return sample;
 })()
