@@ -351,7 +351,16 @@ class WeatherInstrumentedTest {
 
     @Test fun readOnlyPageProbeUsesRealWebViewAndLocalFixtures() {
         assertEquals("FOUND", inspect("overcast.html").getString("poll"))
+        val nested = inspect("nested-poll.html")
+        assertEquals("FOUND", nested.getString("poll"))
+        assertEquals("complete", nested.getString("domState"))
+        assertEquals(1, nested.getInt("yesCount"))
+        assertEquals(1, nested.getInt("noCount"))
+        assertTrue(nested.getString("yesParent").startsWith("DIV.answers"))
+        assertFalse(nested.toString().contains("private-user"))
+        assertFalse(nested.toString().contains("secret-value"))
         val unrelated = inspect("other-pair.html")
+        assertEquals("OTHER_QUESTION", unrelated.getString("rejected"))
         assertEquals("ABSENT", unrelated.getString("poll"))
         assertEquals("UNRELATED_PAIR", unrelated.getString("diagnostic"))
         assertEquals("FOUND", inspect("poll.html").getString("poll"))
@@ -383,7 +392,7 @@ class WeatherInstrumentedTest {
                     }
                 }
             }
-            browser.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            browser.loadDataWithBaseURL(WEATHER_URL, html, "text/html", "UTF-8", null)
         }
         try {
             assertTrue("Fixture probe timed out", complete.await(10, TimeUnit.SECONDS))

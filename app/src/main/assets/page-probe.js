@@ -25,19 +25,43 @@
     const yesButtons = buttons.filter(node => exact(node, ["да"]));
     const noButtons = buttons.filter(node => exact(node, ["нет"]));
     const pairs = [];
+    const excluded = 'dialog,[role="dialog"],[role="alertdialog"],nav,footer,aside,form';
+    let rejection = "NO_COMMON_PARENT";
     for (const yes of yesButtons) {
-        if (yes.closest('dialog,[role="dialog"],[role="alertdialog"],nav,footer')) continue;
-        for (let box = yes.parentElement, depth = 0; box && box !== document.body && depth < 6; box = box.parentElement, depth++) {
+        if (yes.closest(excluded)) {
+            rejection = "OUTSIDE_CONTENT";
+            continue;
+        }
+        for (let box = yes.parentElement; box && box !== document.body; box = box.parentElement) {
             const no = noButtons.filter(node => box.contains(node));
-            if (no.length !== 1 || yesButtons.filter(node => box.contains(node)).length !== 1) continue;
-            const label = compactLabel(box);
-            // A short, exact condition followed by a unique pair is the tablet layout.
-            // Do not infer a question from a distant forecast elsewhere on the page.
-            if (conditions.test(label) || question.test(label) || surveyQuestion.test(label) || box.matches(scope)) {
-                pairs.push({yes, no: no[0], box, label});
+            if (!no.length) continue;
+            if (no.length !== 1 || yesButtons.filter(node => box.contains(node)).length !== 1) {
+                rejection = "MULTIPLE_CONTROLS";
                 break;
             }
-            if (label && !/^(да|нет)$/.test(label)) break;
+            if (no[0].closest(excluded)) {
+                rejection = "OUTSIDE_CONTENT";
+                break;
+            }
+            const label = compactLabel(box);
+            if (label.length > 450 || box.matches('main,[role="main"]')) {
+                rejection = "CONTAINER_TOO_BROAD";
+                break;
+            }
+            const explicit = question.test(label) || surveyQuestion.test(label);
+            // Do not let a surrounding weather card legitimize an unrelated question.
+            if (!explicit && /[?？]|подпис|уведомлен|удалить|согласны|разрешить|полезен|оцените/.test(label)) {
+                rejection = "OTHER_QUESTION";
+                break;
+            }
+            const nearby = textElements.some(node => box.contains(node) &&
+                conditions.test(normalize(node.textContent)) && shown(node));
+            const conditionLine = box.innerText.split(/\n/).some(line => conditions.test(normalize(line)));
+            if (conditions.test(label) || explicit || box.matches(scope) || nearby || conditionLine) {
+                pairs.push({yes, no: no[0], box});
+                break;
+            }
+            rejection = "NO_WEATHER_LABEL";
         }
     }
     const pair = pairs.length === 1 ? pairs[0] : null;
@@ -87,6 +111,38 @@
         visible: document.visibilityState === "visible", focused: document.hasFocus(),
         guard: guard || (loginForm ? "AUTH" : null), action: "skipped"
     };
+    if (weather && !loginForm && !guard) {
+        // No markup, attributes or page text cross this boundary. Unknown CSS classes
+        // get local ordinal aliases so identical wrappers remain recognizable.
+        const aliases = new Map();
+        const describe = node => {
+            if (!node) return "";
+            const tag = /^(DIV|SPAN|BUTTON|A|SECTION|P|ARTICLE|UL|LI|LABEL|HEADER|MAIN)$/.test(node.tagName)
+                ? node.tagName : "OTHER";
+            const classes = Array.from(node.classList).slice(0, 3).map(name => {
+                if (/^(weather-now|fact|fact__temp-wrap|button|poll|vote|answers|controls|weather-poll)$/.test(name)) return name;
+                if (!aliases.has(name)) aliases.set(name, "c" + aliases.size);
+                return aliases.get(name);
+            });
+            return [tag, ...classes].join(".");
+        };
+        const path = node => {
+            const parts = [];
+            for (let el = node; el && el !== document.body && parts.length < 14; el = el.parentElement) {
+                parts.push(describe(el));
+                if (el === pair?.box) break;
+            }
+            return parts.join(">");
+        };
+        const yes = pair?.yes || yesButtons[0], no = pair?.no || noButtons[0];
+        Object.assign(sample, {
+            domState: document.readyState, yesCount: yesButtons.length, noCount: noButtons.length,
+            yesParent: describe(yes?.parentElement), noParent: describe(no?.parentElement),
+            outline: [path(yes), path(no)].join("|"),
+            rejected: found ? "" : diagnostic === "UNRELATED_PAIR" ? rejection :
+                diagnostic || (thanks ? "PREVIOUS" : "NO_CONTROLS")
+        });
+    }
     if (!safe || action === "observe") return sample;
 
     const single = (root, selector) => {

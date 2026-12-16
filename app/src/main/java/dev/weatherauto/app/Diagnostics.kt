@@ -28,6 +28,7 @@ internal data class PageSample(
     val focused: Boolean = false,
     val guard: StopReason? = null,
     val diagnostic: EventKind? = null,
+    val trace: ProbeTrace? = null,
 )
 
 internal object Website {

@@ -6,6 +6,7 @@ import kotlinx.coroutines.delay
 internal data class CyclePage(
     val poll: Poll,
     val diagnostic: EventKind? = null,
+    val trace: ProbeTrace? = null,
     val refreshed: Boolean = false,
     val stable: Boolean = false,
     val region: String = "",
@@ -16,6 +17,16 @@ internal data class CyclePage(
     val action: String = "skipped",
 )
 
+// A page-finished callback may precede DOM readiness. Retry only read-only probes.
+internal suspend fun awaitDom(ready: () -> Boolean, observe: () -> Unit): Boolean {
+    repeat(24) { attempt ->
+        if (ready()) return true
+        delay(500)
+        if (attempt < 23 && !ready()) observe()
+    }
+    return ready()
+}
+
 /** Called only inside the service's single scheduled check and wake-lock deadline. */
 internal class WeatherCycle(
     private val probe: suspend (String) -> CyclePage?,
@@ -25,7 +36,13 @@ internal class WeatherCycle(
 ) {
     suspend fun run() {
         delay(5_000)
-        val page = probe("snapshot") ?: return log(EventKind.PAGE_CHANGED)
+        var snapshot = probe("snapshot")
+        for (attempt in 1..12) {
+            if (snapshot?.stable == true || snapshot?.poll == Poll.THANKS) break
+            delay(500)
+            snapshot = probe("snapshot")
+        }
+        val page = snapshot ?: return log(EventKind.PAGE_CHANGED)
         page.diagnostic?.let(log)
         when (page.poll) {
             Poll.FOUND -> handle(page, afterLocation = false)

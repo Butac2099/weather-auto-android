@@ -578,6 +578,11 @@ private fun JournalScreen(journal: Journal, export: () -> Unit) {
                     event.delay?.let { Text(stringResource(R.string.lag, it)) }
                     event.load?.let { Text(stringResource(R.string.load_time, it)) }
                     event.online?.let { Text(stringResource(if (it) R.string.online else R.string.offline)) }
+                    event.stage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    event.trace?.let { trace ->
+                        Text(listOfNotNull(trace.domState, "Y ×${trace.yesCount}", "N ×${trace.noCount}",
+                            trace.rejected, trace.outline).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                    }
                     event.ready?.let { Text(stringResource(if (it) R.string.page_ready else R.string.page_loading)) }
                     event.visible?.let { Text(stringResource(if (it) R.string.page_visible else R.string.page_hidden)) }
                     event.webViewVisible?.let { Text(stringResource(if (it) R.string.webview_visible else R.string.webview_hidden)) }

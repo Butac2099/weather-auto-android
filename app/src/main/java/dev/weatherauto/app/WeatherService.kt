@@ -87,7 +87,14 @@ class WeatherService : Service() {
         WeatherCycle(
             probe = { action ->
                 if (Website.origin(browser.view?.url) == origin && state.value.since != null && state.value.problem == null) {
+                    pending?.stage = when (action) {
+                        "locate" -> "GEOLOCATION"
+                        "auto" -> "ANSWER"
+                        "result" -> "ACKNOWLEDGEMENT"
+                        else -> if (pending?.located == true) "AFTER_LOCATION" else "WEATHER_BLOCK"
+                    }
                     browser.probe(action)?.also { page ->
+                        pending?.trace = page.trace
                         if (action == "snapshot" || action == "result") status.update { current ->
                             current.copy(sample = current.sample?.copy(poll = page.poll, diagnostic = page.diagnostic))
                         }
@@ -112,6 +119,9 @@ class WeatherService : Service() {
     }
 
     private fun cycleEvent(kind: EventKind) {
+        val check = pending
+        if (kind == EventKind.LOCATION_CLICK) check?.located = true
+        check?.stage = kind.name
         val level = when (kind) {
             EventKind.LOCATION_FAILED, EventKind.ANSWER_FAILED, EventKind.CYCLE_TIMEOUT -> Level.ERROR
             EventKind.LOCATION_NOT_ALLOWED, EventKind.LOCATION_RESTRICTED, EventKind.LOCATION_UNKNOWN,
@@ -120,7 +130,7 @@ class WeatherService : Service() {
             EventKind.NO_POLL_ID, EventKind.UNVERIFIED, EventKind.MISMATCH -> Level.WARNING
             else -> Level.INFO
         }
-        record(JournalEvent(kind = kind, level = level))
+        record(JournalEvent(kind = kind, level = level, trace = check?.trace, stage = check?.stage))
     }
 
     internal fun decideLocation(id: String, allow: Boolean, requestSystemPermission: () -> Unit) =
@@ -299,7 +309,7 @@ class WeatherService : Service() {
         val connected = online()
         updateConnection(connected)
         val event = JournalEvent(time = dispatch.wall, kind = EventKind.CHECK, planned = check.deadline.wall,
-            actual = dispatch.wall, delay = lateness, online = connected).withDevice(device, check.mode)
+            actual = dispatch.wall, delay = lateness, online = connected, stage = "DISPATCH").withDevice(device, check.mode)
         if (lateness > SUSPENSION_THRESHOLD_MS) record(event.copy(kind = EventKind.DELAY, level = Level.WARNING))
         val busy = browser.loading || pending != null || browser.manualPage ||
             state.value.authRequired
@@ -328,18 +338,33 @@ class WeatherService : Service() {
         try {
             val completed = withTimeoutOrNull(LOAD_TIMEOUT) {
                 // Check for a newly opened inline login form before any scheduled reload.
-                if (browser.view?.url != null && browser.probe("snapshot") == null) {
-                    if (isActive) cycleEvent(EventKind.PAGE_CHANGED)
-                    return@withTimeoutOrNull true
+                if (browser.view?.url != null) {
+                    val ready = withTimeoutOrNull(6_000) {
+                        while (browser.probe("snapshot") == null) delay(500)
+                        true
+                    }
+                    if (ready == null) {
+                        cycleEvent(EventKind.PAGE_CHANGED)
+                        return@withTimeoutOrNull true
+                    }
                 }
+                load.stage = "LOAD"
                 browser.refresh()
+                load.firstSample.await()
+                val finished = awaitDom({ load.completion.isCompleted }) {
+                    if (!browser.loading && load.awaitingDom) browser.observe()
+                }
+                if (!finished) return@withTimeoutOrNull null
                 result = load.completion.await()
-                if (result == LoadResult.SUCCESS) runCycle()
+                if (result == LoadResult.SUCCESS) {
+                    load.stage = "RENDER"
+                    runCycle()
+                }
                 true
             }
             if (completed == null) {
                 if (result == LoadResult.SUCCESS) {
-                    cycleEvent(EventKind.CYCLE_TIMEOUT)
+                    record(JournalEvent(kind = EventKind.CYCLE_TIMEOUT, level = Level.ERROR, stage = load.stage, trace = load.trace))
                 } else {
                     result = LoadResult.TIMEOUT
                     browser.cancelLoad()
@@ -364,6 +389,7 @@ class WeatherService : Service() {
                 browser.scheduledLocation(null)
             }
             record(event.copy(
+                stage = load.stage, trace = load.trace,
                 actual = actual, delay = actualDelay, loadResult = result, wakeLockMs = load.heldMs,
                 level = when (result) {
                     LoadResult.SUCCESS -> Level.INFO
@@ -375,6 +401,11 @@ class WeatherService : Service() {
     }
 
     private class CheckLoad(private val wake: CheckWakeLock) {
+        var stage = "PREFLIGHT"
+        var trace: ProbeTrace? = null
+        var awaitingDom = false
+        var located = false
+        val firstSample = CompletableDeferred<Unit>()
         val completion = CompletableDeferred<LoadResult>()
         var result: LoadResult? = null
             private set
@@ -385,6 +416,7 @@ class WeatherService : Service() {
             if (result != null) return
             result = outcome
             completion.complete(outcome)
+            firstSample.complete(Unit)
         }
 
         fun release() {
@@ -453,18 +485,27 @@ class WeatherService : Service() {
 
     private fun recordPage(sample: PageSample, duration: Long?) {
         val previous = state.value.sample
-        if (duration != null) {
-            manualTimeout?.cancel()
-            finishLoad(if (sample.ready) LoadResult.SUCCESS else LoadResult.ERROR)
+        val check = pending
+        if (duration != null) manualTimeout?.cancel()
+        if (duration != null || check?.awaitingDom == true) {
+            check?.trace = sample.trace
+            if (sample.ready) {
+                check?.awaitingDom = false
+                protection.success()
+                finishLoad(LoadResult.SUCCESS)
+            } else if (check != null && !check.completion.isCompleted) {
+                check.awaitingDom = true
+                check.stage = "DOM_WAIT"
+                check.firstSample.complete(Unit)
+            }
         }
-        if (sample.ready && duration != null) protection.success()
         status.update {
             it.copy(sample = sample, problem = null, pageGuard = null, authRequired = Website.login(browser.view?.url))
         }
         if (pending == null && previous?.diagnostic != sample.diagnostic) sample.diagnostic?.let(::cycleEvent)
         if (duration != null || previous != sample) {
             record(JournalEvent(
-                kind = EventKind.PAGE, load = duration, visible = sample.visible, webViewVisible = sample.webViewVisible,
+                kind = EventKind.PAGE, load = duration, trace = sample.trace, stage = check?.stage, visible = sample.visible, webViewVisible = sample.webViewVisible,
                 focused = sample.focused,
                 ready = sample.ready, online = online(),
                 poll = sample.poll.takeUnless { duration == null && previous?.poll == sample.poll },
@@ -485,6 +526,7 @@ class WeatherService : Service() {
             it.copy(pageGuard = reason, authRequired = it.authRequired || reason == StopReason.AUTH || reason == StopReason.HTTP_401)
         }
         if (state.value.since == null) return
+        pending?.stage = reason.name
         if (reason != StopReason.REPEATED) finishLoad(LoadResult.PROTECTED)
         stopMonitor(reason)
         try {

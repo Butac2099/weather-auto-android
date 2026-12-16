@@ -177,11 +177,29 @@ internal class WeatherBrowser(
         else -> null
     }
 
+    private fun trace(data: JSONObject): ProbeTrace? {
+        val state = data.optString("domState").takeIf { it in setOf("loading", "interactive", "complete") }
+            ?: return null
+        val node = Regex("(?:DIV|SPAN|BUTTON|A|SECTION|P|ARTICLE|UL|LI|LABEL|HEADER|MAIN|OTHER)(?:[.](?:weather-now|fact|fact__temp-wrap|button|poll|vote|answers|controls|weather-poll|c[0-9]{1,3})){0,3}")
+        fun parent(key: String) = data.optString(key).takeIf { node.matches(it) }
+        val outline = data.optString("outline").takeIf { value ->
+            value.length <= 1500 && value != "|" && value.split('>', '|').all { it.isEmpty() || node.matches(it) }
+        }
+        val reason = data.optString("rejected").takeIf {
+            it in setOf("NO_COMMON_PARENT", "OUTSIDE_CONTENT", "MULTIPLE_CONTROLS", "CONTAINER_TOO_BROAD",
+                "OTHER_QUESTION", "NO_WEATHER_LABEL", "AMBIGUOUS_POLL", "INCOMPLETE_PAIR", "BLOCK_MISSING",
+                "PREVIOUS", "NO_CONTROLS")
+        }
+        return ProbeTrace(state, data.optInt("yesCount"), data.optInt("noCount"),
+            parent("yesParent"), parent("noParent"), outline, reason)
+    }
+
     private fun parse(value: String): PageSample? = runCatching {
         val sample = JSONObject(value)
         PageSample(
             poll = Poll.valueOf(sample.getString("poll")),
             diagnostic = diagnostic(sample),
+            trace = trace(sample),
             ready = sample.getBoolean("ready"),
             visible = sample.getBoolean("visible"),
             focused = sample.getBoolean("focused"),
@@ -211,6 +229,7 @@ internal class WeatherBrowser(
         if (!data.has("stable")) return null
         return CyclePage(
             diagnostic = sample.diagnostic,
+            trace = sample.trace,
             refreshed = data.optBoolean("refreshed"),
             poll = sample.poll, stable = data.optBoolean("stable"),
             region = data.optString("region"), forecast = data.optString("forecast"),

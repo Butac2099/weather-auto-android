@@ -36,6 +36,27 @@ class WeatherCycleTest {
         ).run()
     }
 
+    @Test fun incompleteDomReachesLocationAndNewSurvey() = runTest {
+        var samples = 0
+        assertTrue(awaitDom({ samples == 3 }) { samples++ })
+        assertEquals(1500L, currentTime)
+        cycle(empty, updated, poll)
+        assertEquals(1, actions.count { it == "locate" })
+        assertEquals(EventKind.CONFIRMED, events.last())
+    }
+
+    @Test fun permanentlyIncompleteDomStopsWithoutActions() = runTest {
+        assertFalse(awaitDom({ false }) {})
+        assertEquals(12000L, currentTime)
+        assertTrue(actions.isEmpty())
+    }
+
+    @Test fun csvIncludesAnonymousStructureAndFinalStage() {
+        val trace = ProbeTrace("interactive", 1, 1, "DIV.c0", "DIV.c0", "BUTTON>DIV.c0|BUTTON>DIV.c0", "OTHER_QUESTION")
+        val csv = exportCsv(listOf(JournalEvent(kind = EventKind.CHECK, trace = trace, stage = "DOM_WAIT")))
+        assertTrue(csv.trim().endsWith("interactive,1,1,DIV.c0,DIV.c0,BUTTON>DIV.c0|BUTTON>DIV.c0,OTHER_QUESTION,DOM_WAIT"))
+    }
+
     @Test fun firstPollWaitsForLoadAndNeverLocates() = runTest {
         cycle(poll)
         assertEquals(5500L, currentTime)
@@ -51,7 +72,8 @@ class WeatherCycleTest {
     }
 
     @Test fun surveyCanAppearWhileInitialWeatherBlockIsLoading() = runTest {
-        cycle(poll.copy(stable = false))
+        cycle(empty.copy(stable = false), poll.copy(stable = false), poll)
+        assertEquals(6500L, currentTime)
         assertFalse("locate" in actions)
         assertEquals(EventKind.CONFIRMED, events.last())
     }
@@ -102,7 +124,7 @@ class WeatherCycleTest {
     }
 
     @Test fun surveyNeedsNeitherLocationAccessNorAnIdentifier() = runTest {
-        cycle(CyclePage(Poll.FOUND), problem = EventKind.LOCATION_NOT_ALLOWED)
+        cycle(CyclePage(Poll.FOUND, stable = true), problem = EventKind.LOCATION_NOT_ALLOWED)
         assertEquals(listOf("snapshot", "auto", "result"), actions)
         assertEquals(EventKind.CONFIRMED, events.last())
     }

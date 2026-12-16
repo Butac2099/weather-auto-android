@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
@@ -23,6 +24,16 @@ import java.time.Instant
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+
+internal data class ProbeTrace(
+    val domState: String?,
+    val yesCount: Int?,
+    val noCount: Int?,
+    val yesParent: String?,
+    val noParent: String?,
+    val outline: String?,
+    val rejected: String?,
+)
 
 @Entity(tableName = "events")
 internal data class JournalEvent(
@@ -50,6 +61,8 @@ internal data class JournalEvent(
     val wakeLockMs: Long? = null,
     val batteryPercent: Int? = null,
     val loadResult: LoadResult? = null,
+    @Embedded val trace: ProbeTrace? = null,
+    val stage: String? = null,
 )
 
 internal data class DailyCounts(
@@ -112,7 +125,7 @@ internal abstract class Journal {
     }
 }
 
-@Database(entities = [JournalEvent::class], version = 2, exportSchema = true)
+@Database(entities = [JournalEvent::class], version = 3, exportSchema = true)
 internal abstract class WeatherDatabase : RoomDatabase() {
     abstract fun journal(): Journal
 }
@@ -127,6 +140,16 @@ internal val JOURNAL_MIGRATION_1_2 = object : Migration(1, 2) {
         db.execSQL("ALTER TABLE events ADD COLUMN wakeLockMs INTEGER")
         db.execSQL("ALTER TABLE events ADD COLUMN batteryPercent INTEGER")
         db.execSQL("ALTER TABLE events ADD COLUMN loadResult TEXT")
+    }
+}
+
+internal val JOURNAL_MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        for (column in listOf("domState", "yesParent", "noParent", "outline", "rejected", "stage")) {
+            db.execSQL("ALTER TABLE events ADD COLUMN $column TEXT")
+        }
+        db.execSQL("ALTER TABLE events ADD COLUMN yesCount INTEGER")
+        db.execSQL("ALTER TABLE events ADD COLUMN noCount INTEGER")
     }
 }
 
@@ -205,14 +228,14 @@ internal class Settings(context: Context) {
 
 class WeatherApplication : Application() {
     private val database by lazy { Room.databaseBuilder(this, WeatherDatabase::class.java, "weather-journal.db")
-        .addMigrations(JOURNAL_MIGRATION_1_2).build() }
+        .addMigrations(JOURNAL_MIGRATION_1_2, JOURNAL_MIGRATION_2_3).build() }
     internal val journal by lazy { database.journal() }
     internal val widgets by lazy { WeatherWidgets(this) }
     internal val settings by lazy { Settings(this) }
 }
 
 internal fun exportCsv(events: List<JournalEvent>): String = buildString {
-    appendLine("time,event,level,planned,actual,delay_ms,load_ms,visible,webview_visible,focused,ready,online,poll,stop_reason,problem,doze,power_save,screen_on,location_access,alarm_mode,wake_lock_ms,battery_percent,load_result,delay_context")
+    appendLine("time,event,level,planned,actual,delay_ms,load_ms,visible,webview_visible,focused,ready,online,poll,stop_reason,problem,doze,power_save,screen_on,location_access,alarm_mode,wake_lock_ms,battery_percent,load_result,delay_context,document_ready_state,yes_count,no_count,yes_parent,no_parent,poll_structure,pair_rejection,cycle_stage")
     events.forEach { event ->
         appendLine(listOf(
             Instant.ofEpochMilli(event.time), event.kind, event.level,
@@ -220,6 +243,8 @@ internal fun exportCsv(events: List<JournalEvent>): String = buildString {
             event.delay, event.load, event.visible, event.webViewVisible, event.focused, event.ready, event.online,
             event.poll, event.reason, event.problem, event.doze, event.powerSave, event.screenOn,
             event.locationAccess, event.alarmMode, event.wakeLockMs, event.batteryPercent, event.loadResult, event.delayContext(),
+            event.trace?.domState, event.trace?.yesCount, event.trace?.noCount, event.trace?.yesParent,
+            event.trace?.noParent, event.trace?.outline, event.trace?.rejected, event.stage,
         ).joinToString(",") { it?.toString().orEmpty() })
     }
 }

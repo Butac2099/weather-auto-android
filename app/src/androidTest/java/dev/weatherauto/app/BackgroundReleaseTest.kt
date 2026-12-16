@@ -96,7 +96,7 @@ class BackgroundReleaseTest {
             database.version = 1
         }
         val database = Room.databaseBuilder(context, WeatherDatabase::class.java, name)
-            .addMigrations(JOURNAL_MIGRATION_1_2).build()
+            .addMigrations(JOURNAL_MIGRATION_1_2, JOURNAL_MIGRATION_2_3).build()
         try {
             val preserved = database.journal().recent(0).single()
             assertEquals(EventKind.START, preserved.kind)
