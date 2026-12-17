@@ -79,6 +79,15 @@ class WorkflowContractTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             contract.check_merge(self.merge)
 
+    def test_release_requires_checked_artifact_or_protected_signer(self):
+        spec = contract.workflow(ROOT, "release.yml")
+        contract.check_release(spec)
+        job = spec["jobs"]["release"]
+        job.pop("environment", None)
+        job["steps"] = [step for step in job["steps"] if step.get("name") != "Verify signed Debug APK"]
+        with self.assertRaises(ValueError):
+            contract.check_release(spec)
+
     def test_release_cannot_skip_instrumentation(self):
         self.ci["jobs"]["release"]["needs"].remove("instrumented")
         with self.assertRaises(ValueError):
