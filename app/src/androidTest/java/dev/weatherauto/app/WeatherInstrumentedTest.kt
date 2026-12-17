@@ -277,11 +277,15 @@ class WeatherInstrumentedTest {
         }
     }
 
+    @Test fun dynamicOvercastPollIgnoresWeatherChangesAndRequiresFreshThanks() = exercisePoll("auto-poll.html")
+
+    @Test fun journalRefreshKeepsLocalPairAndRejectsStaleThanks() = exercisePoll("journal-refresh.html")
+
     @SuppressLint("SetJavaScriptEnabled")
-    @Test fun dynamicOvercastPollIgnoresWeatherChangesAndRequiresFreshThanks() {
+    private fun exercisePoll(fixture: String) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val probe = instrumentation.targetContext.assets.open("page-probe.js").bufferedReader().use { it.readText().trim() }
-        val html = instrumentation.context.assets.open("auto-poll.html").bufferedReader().use { it.readText() }
+        val html = instrumentation.context.assets.open(fixture).bufferedReader().use { it.readText() }
         val loaded = CountDownLatch(1)
         lateinit var web: WebView
         compose.activityRule.scenario.onActivity { activity ->
@@ -311,6 +315,42 @@ class WeatherInstrumentedTest {
         fun action(name: String) = read(name).getString("action")
         try {
             assertTrue(loaded.await(10, TimeUnit.SECONDS))
+            if (fixture == "journal-refresh.html") {
+                val before = read("snapshot")
+                assertEquals("FOUND", before.getString("poll"))
+                assertEquals("BUTTON.c3>DIV.c0.c1.c2>DIV.c4>DIV.c5", before.getString("outline").substringBefore('|'))
+                evaluate("document.querySelector('.card').hidden = true")
+                assertEquals("BLOCK_MISSING", read("snapshot").getString("diagnostic"))
+                evaluate("document.querySelector('.card').hidden = false; refreshCard()")
+                val refreshed = read("snapshot")
+                assertEquals("FOUND", refreshed.getString("poll"))
+                assertEquals(1, refreshed.getInt("yesCount"))
+                assertEquals(1, refreshed.getInt("noCount"))
+                for ((markup, guard) in listOf(
+                    "<h1>Доступ ограничен</h1>" to "RESTRICTED",
+                    "<h1>Я не робот</h1>" to "CAPTCHA",
+                    "<input type=password>" to "AUTH",
+                )) {
+                    evaluate("document.body.insertAdjacentHTML('afterbegin', '$markup')")
+                    val stopped = read("auto")
+                    assertEquals(guard, stopped.getString("guard"))
+                    assertEquals("skipped", stopped.getString("action"))
+                    evaluate("document.body.firstElementChild.remove()")
+                }
+                evaluate("""
+                    document.querySelectorAll('.choice').forEach(button => {
+                        const wrapper = document.createElement('div');
+                        button.replaceWith(wrapper);
+                        wrapper.append(button);
+                    });
+                    document.querySelector('.card').insertAdjacentHTML('beforeend', '<p>Спасибо!</p>');
+                """.trimIndent())
+                assertEquals("clicked", action("auto"))
+                assertEquals("1", evaluate("window.clicks"))
+                evaluate("document.querySelector('.row').remove()")
+                assertEquals("pending", action("result"))
+                return
+            }
             assertEquals("ABSENT", JSONObject(evaluate(probe)).getString("poll"))
             val initial = read("snapshot")
             assertEquals("clicked", action("locate"))
@@ -360,7 +400,7 @@ class WeatherInstrumentedTest {
         assertFalse(nested.toString().contains("private-user"))
         assertFalse(nested.toString().contains("secret-value"))
         val unrelated = inspect("other-pair.html")
-        assertEquals("OTHER_QUESTION", unrelated.getString("rejected"))
+        assertEquals("OTHER_QUESTION_SUBSCRIPTION", unrelated.getString("rejected"))
         assertEquals("ABSENT", unrelated.getString("poll"))
         assertEquals("UNRELATED_PAIR", unrelated.getString("diagnostic"))
         assertEquals("FOUND", inspect("poll.html").getString("poll"))

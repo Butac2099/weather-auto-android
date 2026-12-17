@@ -187,7 +187,8 @@ internal class WeatherBrowser(
         }
         val reason = data.optString("rejected").takeIf {
             it in setOf("NO_COMMON_PARENT", "OUTSIDE_CONTENT", "MULTIPLE_CONTROLS", "CONTAINER_TOO_BROAD",
-                "OTHER_QUESTION", "NO_WEATHER_LABEL", "AMBIGUOUS_POLL", "INCOMPLETE_PAIR", "BLOCK_MISSING",
+                "OTHER_QUESTION", "OTHER_QUESTION_SUBSCRIPTION", "OTHER_QUESTION_ACTION", "OTHER_QUESTION_MARK",
+                "NO_WEATHER_LABEL", "AMBIGUOUS_POLL", "INCOMPLETE_PAIR", "BLOCK_MISSING",
                 "PREVIOUS", "NO_CONTROLS")
         }
         return ProbeTrace(state, data.optInt("yesCount"), data.optInt("noCount"),

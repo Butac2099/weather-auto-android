@@ -17,15 +17,54 @@
         if (!["да", "нет"].includes(normalize(node.textContent)) || node.closest(controlSelector)) continue;
         if (shown(node) && (node.onclick || getComputedStyle(node).cursor === "pointer")) buttons.push(node);
     }
-    const compactLabel = node => normalize(node.innerText)
-        .replace(/\s*спасибо!?$/, "")
-        .replace(/\s*да\s*нет\s*$/, "")
-        .replace(/^[+−-]?\d{1,2}\s*°\s*/, "").trim();
     const surveyQuestion = /^(?:как(?:ая)? .{0,30}погод[аы]|.{0,50}(?:погода|прогноз) (?:верн[аы]?|совпадает|соответствует).{0,20})\?$/;
     const yesButtons = buttons.filter(node => exact(node, ["да"]));
     const noButtons = buttons.filter(node => exact(node, ["нет"]));
     const pairs = [];
     const excluded = 'dialog,[role="dialog"],[role="alertdialog"],nav,footer,aside,form';
+    // Inspect the prompt next to the answer branch, nearest first. Never flatten
+    // a card with unrelated links, questions and controls into a single prompt.
+    const promptKind = value => {
+        const label = normalize(value).replace(/^[+−-]?\d{1,2}\s*°\s*/, "");
+        if (question.test(label) || conditions.test(label)) return "WEATHER";
+        if (/подпис|уведомлен/.test(label)) return "OTHER_QUESTION_SUBSCRIPTION";
+        if (/удалить|согласны|разрешить|полезен|оцените/.test(label)) return "OTHER_QUESTION_ACTION";
+        if (surveyQuestion.test(label)) return "WEATHER";
+        if (/[?？]/.test(label)) return "OTHER_QUESTION_MARK";
+        return null;
+    };
+    const localPrompt = (box, yes, no) => {
+        const children = [...box.childNodes];
+        const yesIndex = children.findIndex(node => node.contains(yes));
+        const noIndex = children.findIndex(node => node.contains(no));
+        const first = Math.min(yesIndex, noIndex);
+        const last = Math.max(yesIndex, noIndex);
+        const classify = node => {
+            if (node.nodeType === Node.TEXT_NODE) return promptKind(node.textContent);
+            if (node.nodeType !== Node.ELEMENT_NODE || !shown(node) ||
+                node.matches(excluded + "," + controlSelector) || node.querySelector(controlSelector)) return null;
+            // A nested label may have a temperature or other lines of its own.
+            for (const line of node.innerText.split("\n").reverse()) {
+                const kind = promptKind(line);
+                if (kind) return kind;
+            }
+            return null;
+        };
+        for (const node of children.slice(first + 1, last)) {
+            const kind = classify(node);
+            if (kind) return kind;
+        }
+        for (const node of children.slice(0, first).reverse()) {
+            const kind = classify(node);
+            if (kind) return kind;
+        }
+        // Check reversed layouts only when no preceding prompt was found.
+        for (const node of children.slice(last + 1)) {
+            const kind = classify(node);
+            if (kind) return kind;
+        }
+        return null;
+    };
     let rejection = "NO_COMMON_PARENT";
     for (const yes of yesButtons) {
         if (yes.closest(excluded)) {
@@ -43,21 +82,17 @@
                 rejection = "OUTSIDE_CONTENT";
                 break;
             }
-            const label = compactLabel(box);
-            if (label.length > 450 || box.matches('main,[role="main"]')) {
+            if (box.matches('main,[role="main"]') ||
+                (box.matches("article") && !box.matches(scope + "," + nowSelector))) {
                 rejection = "CONTAINER_TOO_BROAD";
                 break;
             }
-            const explicit = question.test(label) || surveyQuestion.test(label);
-            // Do not let a surrounding weather card legitimize an unrelated question.
-            if (!explicit && /[?？]|подпис|уведомлен|удалить|согласны|разрешить|полезен|оцените/.test(label)) {
-                rejection = "OTHER_QUESTION";
+            const kind = localPrompt(box, yes, no[0]);
+            if (kind && kind !== "WEATHER") {
+                rejection = kind;
                 break;
             }
-            const nearby = textElements.some(node => box.contains(node) &&
-                conditions.test(normalize(node.textContent)) && shown(node));
-            const conditionLine = box.innerText.split(/\n/).some(line => conditions.test(normalize(line)));
-            if (conditions.test(label) || explicit || box.matches(scope) || nearby || conditionLine) {
+            if (kind === "WEATHER" || box.matches(scope)) {
                 pairs.push({yes, no: no[0], box});
                 break;
             }
