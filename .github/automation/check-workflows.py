@@ -143,28 +143,24 @@ def check_release(spec):
     require("refs/heads/main" in job.get("if", ""), "Release requires main")
     common = ("Pin the checked commit", "Verify version and publication state")
     publish = "Publish verified APK and checksum"
-    if "environment" in job:
-        # Keep the protected signing policy until the Debug publisher lands.
-        require(job["environment"] == "release", "Unexpected deployment environment")
-        actions = ("Build unsigned release", "Sign and verify release APK", publish)
-    else:
-        require(set(spec["jobs"]) == {"release"} and spec.get("permissions") == {},
-                "Unexpected release jobs or default permissions")
-        require(job.get("permissions") == {"contents": "write", "actions": "read"}
-                and not re.search(r"\bsecrets\s*[.\[]", repr(spec)), "Debug release requires no secrets")
-        actions = ("Download checked Debug APK", "Verify signed Debug APK", publish)
-        commands = {
-            actions[0]: 'gh run download "$GITHUB_RUN_ID" --name "WeatherAuto-debug-$GITHUB_RUN_ID" --dir checked',
-            actions[1]: '.github/automation/prepare-debug.sh checked/app-debug.apk "dist/$APK_NAME"',
-        }
-        order = [step.get("name") for step in job["steps"]]
-        for step in job["steps"]:
-            name = step.get("name")
-            if name in commands:
-                require(step.get("run") == commands[name] and step.get("if") == "steps.plan.outputs.skip == 'false'",
-                        f"Unexpected command or condition: {name}")
-        require([name for name in order if name in common + actions] == list(common + actions),
-                "Verify the exact Debug artifact before publication")
+    require("environment" not in job, "Do not request deployment credentials")
+    require(set(spec["jobs"]) == {"release"} and spec.get("permissions") == {},
+            "Unexpected release jobs or default permissions")
+    require(job.get("permissions") == {"contents": "write", "actions": "read"}
+            and not re.search(r"\bsecrets\s*[.\[]", repr(spec)), "Debug release requires no secrets")
+    actions = ("Download checked Debug APK", "Verify signed Debug APK", publish)
+    commands = {
+        actions[0]: 'gh run download "$GITHUB_RUN_ID" --name "WeatherAuto-debug-$GITHUB_RUN_ID" --dir checked',
+        actions[1]: '.github/automation/prepare-debug.sh checked/app-debug.apk "dist/$APK_NAME"',
+    }
+    order = [step.get("name") for step in job["steps"]]
+    for step in job["steps"]:
+        name = step.get("name")
+        if name in commands:
+            require(step.get("run") == commands[name] and step.get("if") == "steps.plan.outputs.skip == 'false'",
+                    f"Unexpected command or condition: {name}")
+    require([name for name in order if name in common + actions] == list(common + actions),
+            "Verify the exact Debug artifact before publication")
     required_steps(job, common + actions, conditional=actions)
 
 

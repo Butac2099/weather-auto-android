@@ -9,7 +9,6 @@
     <string name="stop">Stop</string>
     <string name="monitor_off">Monitoring stopped</string>
     <string name="monitor_running">Monitoring active</string>
-    <string name="notification_description">Weather Auto is monitoring page updates.</string>
     <string name="running_channel">Monitoring status</string>
     <string name="alert_channel">Protection alerts</string>
     <string name="open_app">Open app</string>
@@ -90,10 +89,8 @@
     <string name="alarm_exact">Scheduler: exact alarm</string>
     <string name="alarm_inexact">Scheduler: inexact alarm. Android may defer checks.</string>
     <string name="alarm_failed">Scheduler: unavailable</string>
-    <string name="alarm_settings">Android exact alarm access</string>
     <string name="location_settings">Android app permissions</string>
     <string name="location_reset">Reset website location decisions</string>
-    <string name="location_consent">Share your device location with %1$s while the Weather page is open?</string>
     <string name="location_system">To share location with %1$s, allow location access in Android.</string>
     <string name="location_allow">Allow</string>
     <string name="location_deny">Deny</string>
@@ -116,7 +113,6 @@
     <string name="load_no_wake_lock">Check skipped: no WakeLock</string>
     <string name="system_settings_failed">Android settings unavailable</string>
     <string name="location_click">Location button pressed</string>
-    <string name="location_ok">Site reported location found</string>
     <string name="location_failed">Site could not determine location</string>
     <string name="location_denied">Location request denied or cancelled</string>
     <string name="location_unknown">Location result unknown</string>
@@ -124,9 +120,6 @@
     <string name="answer_click">Yes pressed</string>
     <string name="confirmed">Poll acknowledged by the site</string>
     <string name="answer_failed">No verified poll acknowledgement</string>
-    <string name="auto_answer">Automatic Yes</string>
-    <string name="answer_help">Check the current forecast against the weather outside. For each matching poll, tap “Weather matches now”. Weather Auto will press Yes once and check for a thank-you message. During monitoring you can also verify the displayed forecast ahead of a poll. This applies once on the same page for up to 10 minutes while the forecast matches.</string>
-    <string name="match_now">Weather matches now</string>
     <string name="day_summary">Today</string>
     <string name="timer">%1$02d:%2$02d</string>
     <string name="next_check">Until the next check</string>
@@ -139,4 +132,30 @@
     <string name="widget_large">Weather Auto · Today</string>
     <string name="widget_counts">Checks %1$d · Polls %2$d\nConfirmed %3$d · Errors %4$d</string>
     <string name="session_lost">Browser process restarted. Reopen Weather and check your sign-in.</string>
+    <string name="poll_found">Survey on initial load</string>
+    <string name="poll_after_location">Survey after location update</string>
+    <string name="previous">Existing acknowledgement or prior attempt</string>
+    <string name="no_poll">No survey after weather update</string>
+    <string name="unverified">Cannot verify the survey or local weather</string>
+    <string name="mismatch">Station conditions do not match</string>
+    <string name="location_not_allowed">Missing site consent or Android permission</string>
+    <string name="location_off">Device location is turned off</string>
+    <string name="location_restricted">Location restricted by Android</string>
+    <string name="location_missing">No unique location control found</string>
+    <string name="page_changed">Page changed or unavailable</string>
+    <string name="cycle_timeout">Check deadline exceeded</string>
+    <string name="more_counts">More statistics</string>
+    <string name="hide_counts">Hide details</string>
+    <string name="count_details">Planned %1$d · Late over 30 s %2$d\nLocation requests %3$d · Located %4$d\nSurveys after location %5$d · Yes pressed %6$d\nPrevious %7$d · Skipped %8$d</string>
+    <string name="location_consent">Share the device location with %1$s in the browser and during scheduled checks, including with the screen off?</string>
+    <string name="notification_description">Weather checks may use the device location.</string>
+    <string name="location_ok">Location and current weather updated</string>
+    <string name="block_missing">Current conditions block not identified</string>
+    <string name="unrelated_pair">Yes and No outside a weather survey</string>
+    <string name="incomplete_pair">Only one answer visible</string>
+    <string name="ambiguous_poll">Multiple possible surveys</string>
+    <string name="no_poll_id">Survey has no stable identifier. Skipped to prevent duplicates</string>
+    <string name="immediate">First check on start</string>
+    <string name="setup_info">Weather Auto automatically presses Yes on weather surveys. Allow yandex.ru to use your location when no survey appears, including with the screen off?</string>
+    <string name="delay_unknown">Android did not report the cause of delay</string>
 </resources>

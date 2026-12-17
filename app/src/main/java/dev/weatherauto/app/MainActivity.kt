@@ -51,7 +51,6 @@ import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
@@ -81,7 +80,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -174,6 +172,54 @@ private enum class Screen(val title: Int) {
 }
 
 @Composable
+private fun InitialPermissions(settings: Settings) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val origin = checkNotNull(Website.origin(WEATHER_URL))
+    var ask by rememberSaveable { mutableStateOf(false) }
+
+    fun checkAlarm() {
+        if (Build.VERSION.SDK_INT >= 31 && !AlarmScheduler.canScheduleExact(context)) {
+            runCatching {
+                context.startActivity(Intent(ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.fromParts("package", context.packageName, null)))
+            }.onFailure { Toast.makeText(context, R.string.system_settings_failed, Toast.LENGTH_LONG).show() }
+        }
+    }
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        checkAlarm()
+    }
+    fun request(allow: Boolean) {
+        ask = false
+        scope.launch {
+            settings.setLocationDecision(origin, allow)
+            settings.finishSetup()
+            val missing = buildList {
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) add(Manifest.permission.POST_NOTIFICATIONS)
+                if (allow && LocationAccess.read(context) == LocationAccess.NONE) {
+                    add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    add(Manifest.permission.ACCESS_FINE_LOCATION)
+                }
+            }
+            if (missing.isEmpty()) checkAlarm() else permissions.launch(missing.toTypedArray())
+        }
+    }
+    LaunchedEffect(settings) {
+        if (settings.needsSetup()) {
+            val decision = settings.locationDecision(origin)
+            if (decision == null) ask = true else request(decision)
+        }
+    }
+    if (ask) AlertDialog(
+        onDismissRequest = { request(false) },
+        text = { Text(stringResource(R.string.setup_info)) },
+        confirmButton = { TextButton(onClick = { request(true) }) { Text(stringResource(R.string.location_allow)) } },
+        dismissButton = { TextButton(onClick = { request(false) }) { Text(stringResource(R.string.location_deny)) } },
+    )
+}
+
+@Composable
 private fun WeatherApp(app: WeatherApplication, service: WeatherService?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -206,7 +252,7 @@ private fun WeatherApp(app: WeatherApplication, service: WeatherService?) {
             scope.launch { snackbar.showSnackbar(startError) }
         }
     }
-    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { startMonitor() }
+    InitialPermissions(app.settings)
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -235,10 +281,7 @@ private fun WeatherApp(app: WeatherApplication, service: WeatherService?) {
             val max = if (screen == Screen.HOME || screen == Screen.BROWSER) 1120.dp else 760.dp
             Column(Modifier.widthIn(max = max).fillMaxSize().padding(horizontal = 16.dp)) {
                 Content(screen, state, reason, service, app, back, { export.launch("weather-auto-journal.csv") }) {
-                    if (Build.VERSION.SDK_INT >= 33 &&
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                    ) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    else startMonitor()
+                    startMonitor()
                 }
             }
         }
@@ -395,6 +438,14 @@ private fun Statistics(counts: DailyCounts) {
             }
         }
     }
+    var details by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { details = !details }) {
+        Text(stringResource(if (details) R.string.hide_counts else R.string.more_counts))
+    }
+    if (details) {
+        Text(stringResource(R.string.count_details, counts.planned, counts.delayed, counts.requests, counts.located,
+            counts.afterLocation, counts.sent, counts.previous, counts.skipped))
+    }
     counts.lastCheck?.let { Text(stringResource(R.string.last_check, formatTime(it)), Modifier.padding(top = 12.dp)) }
 }
 
@@ -404,6 +455,20 @@ private fun BrowserScreen(service: WeatherService?, state: MonitorState, back: (
     LifecycleStartEffect(service) {
         service?.locationVisible(true)
         onStopOrDispose { service?.locationVisible(false) }
+    }
+    // A manually opened tab may hydrate after onPageFinished even with monitoring off.
+    // Only re-read the visible document. Never navigate or execute an action here.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, service, view, state.loading, state.since) {
+        if (service == null || view == null || state.loading || state.since != null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var pause = 500L
+            while (true) {
+                delay(pause)
+                if (service.browser.visibleWeather) service.browser.observe()
+                pause = (pause * 2).coerceAtMost(5_000L)
+            }
+        }
     }
     LocationPrompt(service)
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -425,9 +490,6 @@ private fun BrowserScreen(service: WeatherService?, state: MonitorState, back: (
             Text(stringResource(it.label()), color = MaterialTheme.colorScheme.error)
         }
         state.sample?.let { Text(stringResource(it.poll.label())) }
-        if (service != null && state.canAttest) {
-            Button(onClick = service::attestCurrentWeather) { Text(stringResource(R.string.match_now)) }
-        }
         AndroidView(
             factory = { FrameLayout(it) }, modifier = Modifier.weight(1f).fillMaxWidth(),
             onRelease = { it.removeAllViews() },
@@ -512,9 +574,15 @@ private fun JournalScreen(journal: Journal, export: () -> Unit) {
                     event.problem?.let { Text(stringResource(it.label())) }
                     event.planned?.let { Text(stringResource(R.string.planned, formatTime(it))) }
                     event.actual?.let { Text(stringResource(R.string.actual, formatTime(it))) }
+                    if (event.delayContext() == "UNKNOWN") Text(stringResource(R.string.delay_unknown))
                     event.delay?.let { Text(stringResource(R.string.lag, it)) }
                     event.load?.let { Text(stringResource(R.string.load_time, it)) }
                     event.online?.let { Text(stringResource(if (it) R.string.online else R.string.offline)) }
+                    event.stage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    event.trace?.let { trace ->
+                        Text(listOfNotNull(trace.domState, "Y ×${trace.yesCount}", "N ×${trace.noCount}",
+                            trace.rejected, trace.outline).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                    }
                     event.ready?.let { Text(stringResource(if (it) R.string.page_ready else R.string.page_loading)) }
                     event.visible?.let { Text(stringResource(if (it) R.string.page_visible else R.string.page_hidden)) }
                     event.webViewVisible?.let { Text(stringResource(if (it) R.string.webview_visible else R.string.webview_hidden)) }
@@ -555,27 +623,10 @@ private fun SettingsScreen(service: WeatherService?, state: MonitorState, export
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.interval), style = MaterialTheme.typography.titleLarge)
-        val settings = (context.applicationContext as WeatherApplication).settings
-        val answerTitle = stringResource(R.string.auto_answer)
-        val enabled by settings.autoAnswer.collectAsStateWithLifecycle(initialValue = false)
-        val scope = rememberCoroutineScope()
-        Card {
-            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(answerTitle, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                Switch(checked = enabled, onCheckedChange = { scope.launch { settings.setAutoAnswer(it) } },
-                    modifier = Modifier.semantics { contentDescription = answerTitle })
-            }
-            Text(stringResource(R.string.answer_help), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
-        }
         Text(stringResource(R.string.background_info))
         OutlinedButton(onClick = {
             context.startActivity(Intent(ACTION_APP_NOTIFICATION_SETTINGS).putExtra(EXTRA_APP_PACKAGE, context.packageName))
         }) { Text(stringResource(R.string.notifications)) }
-        if (Build.VERSION.SDK_INT >= 31) {
-            OutlinedButton(onClick = { systemSettings(ACTION_REQUEST_SCHEDULE_EXACT_ALARM) }) {
-                Text(stringResource(R.string.alarm_settings))
-            }
-        }
         OutlinedButton(onClick = { systemSettings(ACTION_APPLICATION_DETAILS_SETTINGS) }) {
             Text(stringResource(R.string.location_settings))
         }

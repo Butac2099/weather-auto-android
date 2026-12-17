@@ -4,15 +4,6 @@ plugins {
     id("com.google.devtools.ksp") version "2.3.15"
 }
 
-val signingVariables = listOf(
-    "WEATHER_AUTO_KEYSTORE", "WEATHER_AUTO_STORE_PASSWORD", "WEATHER_AUTO_KEY_ALIAS",
-    "WEATHER_AUTO_KEY_PASSWORD",
-).associateWith { providers.environmentVariable(it).orNull }
-val signRelease = signingVariables.values.all { !it.isNullOrBlank() }
-require(signRelease || signingVariables.values.all { it.isNullOrBlank() }) {
-    "Provide all four WEATHER_AUTO signing variables or leave all unset."
-}
-
 android {
     namespace = "dev.weatherauto.app"
     compileSdk {
@@ -24,29 +15,13 @@ android {
         applicationId = "dev.weatherauto.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.0"
+        versionCode = 4
+        versionName = "0.2.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    signingConfigs {
-        if (signRelease) {
-            create("distribution") {
-                storeFile = file(signingVariables.getValue("WEATHER_AUTO_KEYSTORE")!!)
-                storePassword = signingVariables.getValue("WEATHER_AUTO_STORE_PASSWORD")
-                keyAlias = signingVariables.getValue("WEATHER_AUTO_KEY_ALIAS")
-                keyPassword = signingVariables.getValue("WEATHER_AUTO_KEY_PASSWORD")
-            }
-        }
-    }
     buildTypes {
-        debug {
-            applicationIdSuffix = ".debug"
-            versionNameSuffix = ".debug"
-        }
-        release {
-            if (signRelease) signingConfig = signingConfigs.getByName("distribution")
-        }
+        debug { applicationIdSuffix = ".debug" }
     }
 
     buildFeatures {
@@ -67,18 +42,20 @@ android {
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
+    val roomVersion = "2.8.5"
+    implementation(composeBom)
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.datastore:datastore-preferences:1.3.0")
-    implementation("androidx.room:room-runtime:2.8.5")
-    ksp("androidx.room:room-compiler:2.8.5")
+    implementation("androidx.room:room-runtime:$roomVersion")
+    ksp("androidx.room:room-compiler:$roomVersion")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
-    androidTestImplementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    androidTestImplementation(composeBom)
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test:rules:1.7.0")

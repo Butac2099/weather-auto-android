@@ -13,7 +13,7 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import java.util.UUID
 
-internal enum class AlarmMode { EXACT, INEXACT, FAILED }
+internal enum class AlarmMode { IMMEDIATE, EXACT, INEXACT, FAILED }
 
 internal data class ScheduledCheck(val id: String, val deadline: Deadline, val mode: AlarmMode)
 

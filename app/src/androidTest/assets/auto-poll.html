@@ -1,9 +1,13 @@
-<!doctype html>
-<meta charset="utf-8">
-<div class="weather-now">Rain</div>
-<script>window.clicks = 0</script>
-<section data-weather-poll hidden>
-    <p>Совпадает ли погода с прогнозом?</p>
-    <button onclick="window.clicks++">Да</button>
-    <button>Нет</button>
-</section>
+<!doctype html><meta charset="utf-8">
+<header role="search">
+  <span data-testid="location-name">Санкт-Петербург</span>
+  <button aria-label="Определить моё местоположение" onclick="window.locates++"><svg><title>Стрелка</title></svg></button>
+</header>
+<script>window.clicks = 0; window.locates = 0</script>
+<div class="weather-now">
+  <span data-testid="temperature">−3°</span>
+  <section>
+    <span data-testid="condition">Пасмурно</span>
+    <div id="choices" hidden><button onclick="window.clicks++">Да</button><button>Нет</button></div>
+  </section>
+</div>

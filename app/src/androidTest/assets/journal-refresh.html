@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8">
+<!-- Anonymized Tab S11 outline. The CSV records hierarchy, not the text of siblings. -->
+<div class="outer"><div class="shell"><div class="root"><div class="panel">
+<main class="layout page"><section class="content"><article>
+<div class="widget today local"><div class="body">
+<div class="card">
+  <span>Пасмурно</span>
+  <div class="question">
+    <div class="row wide active"><button class="choice" onclick="window.clicks++">Да</button><button class="choice">Нет</button></div>
+  </div>
+</div>
+</div></div></article></section></main>
+</div></div></div></div>
+<script>
+window.clicks = 0;
+function refreshCard() {
+    const card = document.querySelector('.card');
+    const replacement = card.cloneNode(true);
+    replacement.insertAdjacentHTML('beforeend',
+        '<a href="#help">Что означает прогноз?</a><p>Настроить уведомления</p>');
+    card.replaceWith(replacement);
+}
+</script>

@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -44,7 +45,6 @@ internal data class MonitorState(
     val problem: PageProblem? = null,
     val authRequired: Boolean = false,
     val pageGuard: StopReason? = null,
-    val canAttest: Boolean = false,
     val clearingSession: Boolean = false,
 )
 
@@ -69,10 +69,7 @@ class WeatherService : Service() {
     private var pending: CheckLoad? = null
     private var callbackRegistered = false
 
-    private var observationExpires = 0L
-    private var autoAnswer = false
-    private var verifying = false
-    private var locating = false
+    private var locationForeground = false
     private val location: BrowserLocation by lazy {
         BrowserLocation(this, scope, settings, document = { browser.view?.url }, onDecision = { granted ->
             if (!granted) record(JournalEvent(kind = EventKind.LOCATION_DENIED, level = Level.WARNING))
@@ -85,95 +82,55 @@ class WeatherService : Service() {
         if (value) browser.view?.post { if (browser.visibleWeather) browser.observe() }
     }
 
-    private fun tryLocation() {
-        if (locating || verifying || !browser.canTryLocation) return
+    private suspend fun runCycle() {
         val origin = Website.origin(browser.view?.url) ?: return
-        scope.launch {
-            val consent = try {
-                settings.locationDecision(origin)
-            } catch (_: java.io.IOException) {
-                record(JournalEvent(kind = EventKind.LOCATION_FAILED, level = Level.ERROR))
-                false
-            }
-            if (consent != true || locating || verifying || !browser.canTryLocation ||
-                Website.origin(browser.view?.url) != origin ||
-                LocationAccess.read(this@WeatherService) == LocationAccess.NONE || state.value.pageGuard != null
-            ) return@launch
-            locating = true
-            status.update { it.copy(canAttest = false) }
-            browser.act("locate") { result ->
-                if (result == "clicked") {
-                    record(JournalEvent(kind = EventKind.LOCATION_CLICK))
-                    verifyAction(location = true)
-                } else {
-                    locating = false
-                    status.update { it.copy(canAttest = canAttest(it.sample) && it.pageGuard == null) }
+        WeatherCycle(
+            probe = { action ->
+                if (Website.origin(browser.view?.url) == origin && state.value.since != null && state.value.problem == null) {
+                    pending?.stage = when (action) {
+                        "locate" -> "GEOLOCATION"
+                        "auto" -> "ANSWER"
+                        "result" -> "ACKNOWLEDGEMENT"
+                        else -> if (pending?.located == true) "AFTER_LOCATION" else "WEATHER_BLOCK"
+                    }
+                    browser.probe(action)?.also { page ->
+                        pending?.trace = page.trace
+                        if (action == "snapshot" || action == "result") status.update { current ->
+                            current.copy(sample = current.sample?.copy(poll = page.poll, diagnostic = page.diagnostic))
+                        }
+                    }
+                } else null
+            },
+            locationProblem = {
+                when {
+                    settings.locationDecision(origin) != true || LocationAccess.read(this) == LocationAccess.NONE ->
+                        EventKind.LOCATION_NOT_ALLOWED
+                    !getSystemService(LocationManager::class.java).isLocationEnabled -> EventKind.LOCATION_OFF
+                    !browser.visibleWeather && !locationForeground -> EventKind.LOCATION_RESTRICTED
+                    else -> {
+                        if (locationForeground) browser.scheduledLocation(origin)
+                        null
+                    }
                 }
-            }
-        }
+            },
+            reserve = settings::reservePoll,
+            log = ::cycleEvent,
+        ).run()
     }
 
-    private fun canAttest(sample: PageSample?) = autoAnswer && !verifying && !locating && sample != null &&
-        (sample.eligible || (state.value.since != null && sample.canObserve && observationExpires == 0L))
-
-    internal fun attestCurrentWeather() {
-        if (!state.value.canAttest || !autoAnswer || verifying || locating || !browser.visibleWeather) return
-        verifying = true
-        status.update { it.copy(canAttest = false) }
-        record(JournalEvent(kind = EventKind.ATTESTED))
-        if (state.value.sample?.eligible == true) {
-            sendAnswer("confirm")
-        } else {
-            val run = generation
-            browser.act("attest") { result ->
-                verifying = false
-                if (result == "armed" && generation == run && autoAnswer && state.value.since != null) {
-                    observationExpires = SystemClock.elapsedRealtime() + INTERVAL_MS
-                } else {
-                    record(JournalEvent(kind = EventKind.ANSWER_FAILED, level = Level.WARNING))
-                }
-            }
+    private fun cycleEvent(kind: EventKind) {
+        val check = pending
+        if (kind == EventKind.LOCATION_CLICK) check?.located = true
+        check?.stage = kind.name
+        val level = when (kind) {
+            EventKind.LOCATION_FAILED, EventKind.ANSWER_FAILED, EventKind.CYCLE_TIMEOUT -> Level.ERROR
+            EventKind.LOCATION_NOT_ALLOWED, EventKind.LOCATION_RESTRICTED, EventKind.LOCATION_UNKNOWN,
+            EventKind.LOCATION_OFF, EventKind.LOCATION_MISSING, EventKind.PAGE_CHANGED,
+            EventKind.BLOCK_MISSING, EventKind.UNRELATED_PAIR, EventKind.INCOMPLETE_PAIR, EventKind.AMBIGUOUS_POLL,
+            EventKind.NO_POLL_ID, EventKind.UNVERIFIED, EventKind.MISMATCH -> Level.WARNING
+            else -> Level.INFO
         }
-    }
-
-    private fun sendAnswer(action: String) {
-        observationExpires = 0L
-        browser.act(action) { result ->
-            if (result == "clicked") {
-                record(JournalEvent(kind = EventKind.ANSWER_CLICK))
-                verifyAction(location = false)
-            } else {
-                verifying = false
-                record(JournalEvent(kind = EventKind.ANSWER_FAILED, level = Level.ERROR))
-            }
-        }
-    }
-
-    // Only read the outcome. A timeout never sends another click.
-    private fun verifyAction(location: Boolean, attempts: Int = 12) {
-        scope.launch {
-            delay(500)
-            browser.act(if (location) "locationResult" else "result") { result ->
-                if (result == "pending" && attempts > 1) {
-                    verifyAction(location, attempts - 1)
-                    return@act
-                }
-                val kind = when {
-                    !location -> if (result == "confirmed") EventKind.CONFIRMED else EventKind.ANSWER_FAILED
-                    result == "located" -> EventKind.LOCATION_OK
-                    result == "failed" -> EventKind.LOCATION_FAILED
-                    else -> EventKind.LOCATION_UNKNOWN
-                }
-                val level = when (kind) {
-                    EventKind.ANSWER_FAILED, EventKind.LOCATION_FAILED -> Level.ERROR
-                    EventKind.LOCATION_UNKNOWN -> Level.WARNING
-                    else -> Level.INFO
-                }
-                record(JournalEvent(kind = kind, level = level))
-                if (location) locating = false else verifying = false
-                if (browser.visibleWeather && state.value.pageGuard == null) browser.observe()
-            }
-        }
+        record(JournalEvent(kind = kind, level = level, trace = check?.trace, stage = check?.stage))
     }
 
     internal fun decideLocation(id: String, allow: Boolean, requestSystemPermission: () -> Unit) =
@@ -184,6 +141,7 @@ class WeatherService : Service() {
     internal fun locationPermissionResult(id: String) = location.systemPermissionResult(id)
 
     internal fun clearLocationChoices() {
+        browser.scheduledLocation(null)
         location.cancel()
         android.webkit.GeolocationPermissions.getInstance().clearAll()
         scope.launch { settings.clearLocationDecisions() }
@@ -191,9 +149,8 @@ class WeatherService : Service() {
 
     internal val browser: WeatherBrowser by lazy {
         WeatherBrowser(this, { view, loading ->
-            if (loading) observationExpires = 0L
             browserView.value = view
-            status.update { it.copy(loading = loading, canAttest = false, sample = if (loading) null else it.sample) }
+            status.update { it.copy(loading = loading, sample = if (loading) null else it.sample) }
             if (loading && pending == null) armManualTimeout()
         }, ::recordPage, ::recordError, ::protect, location)
     }
@@ -205,13 +162,6 @@ class WeatherService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannels()
-        scope.launch {
-            settings.autoAnswer.collect { enabled ->
-                if (!enabled) observationExpires = 0L
-                autoAnswer = enabled
-                status.update { it.copy(canAttest = canAttest(it.sample) && it.pageGuard == null) }
-            }
-        }
         initialized = scope.launch {
             if (settings.wasRunning()) {
                 journal.record(JournalEvent(kind = EventKind.STOP, level = Level.WARNING, reason = StopReason.INTERRUPTED))
@@ -250,11 +200,19 @@ class WeatherService : Service() {
         }
         try {
             val notification = runningNotification()
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(RUNNING_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else {
-                startForeground(RUNNING_ID, notification)
+            val baseType = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+            locationForeground = false
+            if (LocationAccess.read(this) != LocationAccess.NONE &&
+                getSystemService(LocationManager::class.java).isLocationEnabled
+            ) {
+                try {
+                    startForeground(RUNNING_ID, notification, baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+                    locationForeground = true
+                } catch (_: SecurityException) {
+                    // Android may deny a while-in-use grant. Continue without background location.
+                }
             }
+            if (!locationForeground) startForeground(RUNNING_ID, notification, baseType)
         } catch (_: IllegalStateException) {
             finishStartFailure()
             return
@@ -272,8 +230,12 @@ class WeatherService : Service() {
             journal.record(JournalEvent(kind = EventKind.START, online = state.value.online))
             if (generation != run) return@launch
             registerNetwork()
-            if (state.value.authRequired || Website.login(browser.view?.url)) {
+            if (state.value.authRequired || Website.loginPage(browser.view?.url)) {
                 protect(StopReason.AUTH)
+                return@launch
+            }
+            state.value.pageGuard?.let {
+                protect(it)
                 return@launch
             }
             notifications.cancel(PROTECTION_ID)
@@ -283,7 +245,9 @@ class WeatherService : Service() {
                 schedulerFailure()
                 return@launch
             }
-            if (!scheduleNext()) return@launch
+            val now = Deadline(System.currentTimeMillis(), SystemClock.elapsedRealtime())
+            alarmDelivered(ScheduledCheck("start", now, AlarmMode.IMMEDIATE))
+            if (run != generation) return@launch
             observation = scope.launch {
                 while (isActive) {
                     delay(30_000)
@@ -323,7 +287,9 @@ class WeatherService : Service() {
         if (state.value.since == null || checkJob?.isActive == true) return
         val dispatch = Deadline(System.currentTimeMillis(), SystemClock.elapsedRealtime())
         val run = generation
-        status.update { it.copy(deadline = null) }
+        status.update {
+            it.copy(deadline = Deadline.next(dispatch.wall, dispatch.elapsed, INTERVAL_MS), alarmMode = check.mode)
+        }
         checkJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 scheduled(check, dispatch)
@@ -343,10 +309,10 @@ class WeatherService : Service() {
         val connected = online()
         updateConnection(connected)
         val event = JournalEvent(time = dispatch.wall, kind = EventKind.CHECK, planned = check.deadline.wall,
-            actual = dispatch.wall, delay = lateness, online = connected).withDevice(device, check.mode)
+            actual = dispatch.wall, delay = lateness, online = connected, stage = "DISPATCH").withDevice(device, check.mode)
         if (lateness > SUSPENSION_THRESHOLD_MS) record(event.copy(kind = EventKind.DELAY, level = Level.WARNING))
         val busy = browser.loading || pending != null || browser.manualPage ||
-            verifying || locating || state.value.authRequired
+            state.value.authRequired
         when (refreshDecision(connected, busy)) {
             RefreshDecision.OFFLINE -> {
                 record(event.copy(kind = EventKind.OFFLINE, level = Level.WARNING, wakeLockMs = 0))
@@ -370,25 +336,60 @@ class WeatherService : Service() {
         val actual = System.currentTimeMillis()
         val actualDelay = (SystemClock.elapsedRealtime() - check.deadline.elapsed).coerceAtLeast(0)
         try {
-            try {
-                browser.allowLocationAttempt()
+            val completed = withTimeoutOrNull(LOAD_TIMEOUT) {
+                // Check for a newly opened inline login form before any scheduled reload.
+                if (browser.view?.url != null) {
+                    val ready = withTimeoutOrNull(6_000) {
+                        while (browser.probe("snapshot") == null) delay(500)
+                        true
+                    }
+                    if (ready == null) {
+                        cycleEvent(EventKind.PAGE_CHANGED)
+                        return@withTimeoutOrNull true
+                    }
+                }
+                load.stage = "LOAD"
                 browser.refresh()
-            } catch (_: RuntimeException) {
-                result = LoadResult.ERROR
-                browser.cancelLoad()
-                recordError(PageProblem.LOAD)
-                return
+                load.firstSample.await()
+                val finished = awaitDom({ load.completion.isCompleted }) {
+                    if (!browser.loading && load.awaitingDom) browser.observe()
+                }
+                if (!finished) return@withTimeoutOrNull null
+                result = load.completion.await()
+                if (result == LoadResult.SUCCESS) {
+                    load.stage = "RENDER"
+                    runCycle()
+                }
+                true
             }
-            result = withTimeoutOrNull(LOAD_TIMEOUT) { load.completion.await() } ?: LoadResult.TIMEOUT
-            if (result == LoadResult.TIMEOUT) {
-                browser.cancelLoad()
-                recordError(PageProblem.TIMEOUT)
+            if (completed == null) {
+                if (result == LoadResult.SUCCESS) {
+                    record(JournalEvent(kind = EventKind.CYCLE_TIMEOUT, level = Level.ERROR, stage = load.stage, trace = load.trace))
+                } else {
+                    result = LoadResult.TIMEOUT
+                    browser.cancelLoad()
+                    recordError(PageProblem.TIMEOUT)
+                }
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: java.io.IOException) {
+            cycleEvent(EventKind.PAGE_CHANGED)
+        } catch (_: SecurityException) {
+            cycleEvent(EventKind.LOCATION_RESTRICTED)
+        } catch (_: RuntimeException) {
+            result = LoadResult.ERROR
+            browser.cancelLoad()
+            recordError(PageProblem.LOAD)
         } finally {
-            if (result == LoadResult.CANCELLED) result = load.result ?: result
+            if (result == LoadResult.CANCELLED && load.result != LoadResult.SUCCESS) result = load.result ?: result
             load.release()
-            if (pending === load) pending = null
+            if (pending === load) {
+                pending = null
+                browser.scheduledLocation(null)
+            }
             record(event.copy(
+                stage = load.stage, trace = load.trace,
                 actual = actual, delay = actualDelay, loadResult = result, wakeLockMs = load.heldMs,
                 level = when (result) {
                     LoadResult.SUCCESS -> Level.INFO
@@ -400,6 +401,11 @@ class WeatherService : Service() {
     }
 
     private class CheckLoad(private val wake: CheckWakeLock) {
+        var stage = "PREFLIGHT"
+        var trace: ProbeTrace? = null
+        var awaitingDom = false
+        var located = false
+        val firstSample = CompletableDeferred<Unit>()
         val completion = CompletableDeferred<LoadResult>()
         var result: LoadResult? = null
             private set
@@ -410,6 +416,7 @@ class WeatherService : Service() {
             if (result != null) return
             result = outcome
             completion.complete(outcome)
+            firstSample.complete(Unit)
         }
 
         fun release() {
@@ -424,12 +431,10 @@ class WeatherService : Service() {
     internal fun openWeather() = manual {
         // The UI can still be catching up with the retained browser after a rotation.
         if (browser.view != null) return@manual
-        browser.allowLocationAttempt()
         browser.open()
     }
 
     internal fun refreshPage() = manual {
-        browser.allowLocationAttempt()
         // Only an explicit user action can leave a non-weather page for Weather.
         if (browser.manualPage) browser.open() else browser.refresh()
     }
@@ -469,8 +474,6 @@ class WeatherService : Service() {
         if (state.value.clearingSession) return
         stopMonitor(StopReason.USER)
         status.update { it.copy(clearingSession = true) }
-        verifying = false
-        locating = false
         browser.close()
         WebStorage.getInstance().deleteAllData()
         CookieManager.getInstance().removeAllCookies {
@@ -482,26 +485,27 @@ class WeatherService : Service() {
 
     private fun recordPage(sample: PageSample, duration: Long?) {
         val previous = state.value.sample
-        if (!sample.matches || observationExpires <= SystemClock.elapsedRealtime()) observationExpires = 0L
-        if (observationExpires > 0 && sample.eligible && sample.visible && sample.focused &&
-            browser.visibleWeather && autoAnswer && !verifying && !locating && state.value.since != null
-        ) {
-            verifying = true
-            sendAnswer("auto")
+        val check = pending
+        if (duration != null) manualTimeout?.cancel()
+        if (duration != null || check?.awaitingDom == true) {
+            check?.trace = sample.trace
+            if (sample.ready) {
+                check?.awaitingDom = false
+                protection.success()
+                finishLoad(LoadResult.SUCCESS)
+            } else if (check != null && !check.completion.isCompleted) {
+                check.awaitingDom = true
+                check.stage = "DOM_WAIT"
+                check.firstSample.complete(Unit)
+            }
         }
-        if (duration != null) {
-            manualTimeout?.cancel()
-            finishLoad(if (sample.ready) LoadResult.SUCCESS else LoadResult.ERROR)
-        }
-        if (sample.ready && duration != null) protection.success()
         status.update {
-            it.copy(sample = sample, problem = null, pageGuard = null, authRequired = Website.login(browser.view?.url),
-                canAttest = canAttest(sample))
+            it.copy(sample = sample, problem = null, pageGuard = null, authRequired = Website.login(browser.view?.url))
         }
-        if (sample.ready && sample.visible && sample.guard == null) tryLocation()
+        if (pending == null && previous?.diagnostic != sample.diagnostic) sample.diagnostic?.let(::cycleEvent)
         if (duration != null || previous != sample) {
             record(JournalEvent(
-                kind = EventKind.PAGE, load = duration, visible = sample.visible, webViewVisible = sample.webViewVisible,
+                kind = EventKind.PAGE, load = duration, trace = sample.trace, stage = check?.stage, visible = sample.visible, webViewVisible = sample.webViewVisible,
                 focused = sample.focused,
                 ready = sample.ready, online = online(),
                 poll = sample.poll.takeUnless { duration == null && previous?.poll == sample.poll },
@@ -518,11 +522,11 @@ class WeatherService : Service() {
     }
 
     private fun protect(reason: StopReason) {
-        observationExpires = 0L
         status.update {
-            it.copy(canAttest = false, pageGuard = reason, authRequired = it.authRequired || reason == StopReason.AUTH || reason == StopReason.HTTP_401)
+            it.copy(pageGuard = reason, authRequired = it.authRequired || reason == StopReason.AUTH || reason == StopReason.HTTP_401)
         }
         if (state.value.since == null) return
+        pending?.stage = reason.name
         if (reason != StopReason.REPEATED) finishLoad(LoadResult.PROTECTED)
         stopMonitor(reason)
         try {
@@ -541,13 +545,14 @@ class WeatherService : Service() {
             stopSelf()
             return
         }
-        observationExpires = 0L
         val stopped = ++generation
-        status.update { it.copy(since = null, deadline = null, canAttest = false) }
+        status.update { it.copy(since = null, deadline = null) }
         val inFlight = pending
         scheduler?.close()
         scheduler = null
         inFlight?.release()
+        browser.scheduledLocation(null)
+        locationForeground = false
         checkJob?.cancel()
         checkJob = null
         observation?.cancel()
@@ -618,7 +623,10 @@ class WeatherService : Service() {
 
     private fun createChannels() {
         notifications.createNotificationChannels(listOf(
-            NotificationChannel(RUNNING_CHANNEL, getString(R.string.running_channel), NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(RUNNING_CHANNEL, getString(R.string.running_channel), NotificationManager.IMPORTANCE_LOW).apply {
+                setSound(null, null)
+                enableVibration(false)
+            },
             NotificationChannel(ALERT_CHANNEL, getString(R.string.alert_channel), NotificationManager.IMPORTANCE_DEFAULT),
         ))
     }
@@ -630,7 +638,8 @@ class WeatherService : Service() {
 
     @Suppress("DEPRECATION")
     private fun runningNotification(): Notification = Notification.Builder(this, RUNNING_CHANNEL)
-        .setSmallIcon(android.R.drawable.ic_popup_sync)
+        .setSmallIcon(R.drawable.ic_monitor)
+        .setOnlyAlertOnce(true)
         .setContentTitle(getString(R.string.monitor_running))
         .setContentText(getString(R.string.notification_description))
         .setContentIntent(openApp())

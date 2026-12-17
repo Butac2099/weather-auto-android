@@ -1,0 +1,189 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 3,
+    "identityHash": "3849859eaee377031131ac4fa374c7c3",
+    "entities": [
+      {
+        "tableName": "events",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `time` INTEGER NOT NULL, `kind` TEXT NOT NULL, `level` TEXT NOT NULL, `planned` INTEGER, `actual` INTEGER, `delay` INTEGER, `load` INTEGER, `visible` INTEGER, `webViewVisible` INTEGER, `focused` INTEGER, `ready` INTEGER, `online` INTEGER, `poll` TEXT, `reason` TEXT, `problem` TEXT, `doze` INTEGER, `powerSave` INTEGER, `screenOn` INTEGER, `locationAccess` TEXT, `alarmMode` TEXT, `wakeLockMs` INTEGER, `batteryPercent` INTEGER, `loadResult` TEXT, `stage` TEXT, `domState` TEXT, `yesCount` INTEGER, `noCount` INTEGER, `yesParent` TEXT, `noParent` TEXT, `outline` TEXT, `rejected` TEXT)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "time",
+            "columnName": "time",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "level",
+            "columnName": "level",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "planned",
+            "columnName": "planned",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "actual",
+            "columnName": "actual",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "delay",
+            "columnName": "delay",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "load",
+            "columnName": "load",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "visible",
+            "columnName": "visible",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "webViewVisible",
+            "columnName": "webViewVisible",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "focused",
+            "columnName": "focused",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "ready",
+            "columnName": "ready",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "online",
+            "columnName": "online",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "poll",
+            "columnName": "poll",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reason",
+            "columnName": "reason",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "problem",
+            "columnName": "problem",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "doze",
+            "columnName": "doze",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "powerSave",
+            "columnName": "powerSave",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "screenOn",
+            "columnName": "screenOn",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "locationAccess",
+            "columnName": "locationAccess",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "alarmMode",
+            "columnName": "alarmMode",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "wakeLockMs",
+            "columnName": "wakeLockMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "batteryPercent",
+            "columnName": "batteryPercent",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "loadResult",
+            "columnName": "loadResult",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "stage",
+            "columnName": "stage",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "trace.domState",
+            "columnName": "domState",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "trace.yesCount",
+            "columnName": "yesCount",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "trace.noCount",
+            "columnName": "noCount",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "trace.yesParent",
+            "columnName": "yesParent",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "trace.noParent",
+            "columnName": "noParent",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "trace.outline",
+            "columnName": "outline",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "trace.rejected",
+            "columnName": "rejected",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '3849859eaee377031131ac4fa374c7c3')"
+    ]
+  }
+}

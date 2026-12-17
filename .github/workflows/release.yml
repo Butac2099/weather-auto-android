@@ -17,10 +17,10 @@ jobs:
   release:
     if: github.repository == 'Butac2099/weather-auto-android' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    environment: release
     timeout-minutes: 25
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,30 +51,16 @@ jobs:
         if: steps.plan.outputs.skip == 'false'
         with:
           packages: platform-tools platforms;android-37.1 build-tools;36.0.0
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Download checked Debug APK
         if: steps.plan.outputs.skip == 'false'
-        with:
-          cache-disabled: true
-      - name: Build unsigned release
-        if: steps.plan.outputs.skip == 'false'
-        run: .github/automation/run-gradle.sh --no-daemon lintRelease assembleRelease
-      - name: Sign and verify release APK
-        if: steps.plan.outputs.skip == 'false'
-        shell: bash
         env:
-          WEATHER_AUTO_KEYSTORE_BASE64: ${{ secrets.WEATHER_AUTO_KEYSTORE_BASE64 }}
-          WEATHER_AUTO_STORE_PASSWORD: ${{ secrets.WEATHER_AUTO_STORE_PASSWORD }}
-          WEATHER_AUTO_KEY_ALIAS: ${{ secrets.WEATHER_AUTO_KEY_ALIAS }}
-          WEATHER_AUTO_KEY_PASSWORD: ${{ secrets.WEATHER_AUTO_KEY_PASSWORD }}
-          EXPECTED_CERT: ${{ vars.WEATHER_AUTO_CERT_SHA256 }}
-          APK_NAME: ${{ steps.plan.outputs.apk }}
-        run: .github/automation/sign-release.sh app/build/outputs/apk/release/app-release-unsigned.apk "dist/$APK_NAME"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --name "WeatherAuto-debug-$GITHUB_RUN_ID" --dir checked
+      - name: Verify signed Debug APK
         if: steps.plan.outputs.skip == 'false'
-        with:
-          name: signed-weather-auto-${{ github.run_id }}
-          path: dist/
-          if-no-files-found: error
+        env:
+          APK_NAME: ${{ steps.plan.outputs.apk }}
+        run: .github/automation/prepare-debug.sh checked/app-debug.apk "dist/$APK_NAME"
       - name: Publish verified APK and checksum
         if: steps.plan.outputs.skip == 'false'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0

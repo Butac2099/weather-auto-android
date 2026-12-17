@@ -40,16 +40,22 @@ internal class BrowserLocation(
     private val display = MutableStateFlow<LocationRequest?>(null)
     val prompt = display.asStateFlow()
     private var visible = false
+    private var scheduledOrigin: String? = null
+
+    fun scheduled(origin: String?) {
+        scheduledOrigin = origin
+        if (!visible && origin == null) cancel()
+    }
     private var pending: Pending? = null
 
     fun visible(value: Boolean) {
         visible = value
-        if (!value) cancel()
+        if (!value && (scheduledOrigin == null || display.value != null)) cancel()
     }
 
     fun request(origin: String, callback: GeolocationPermissions.Callback) {
         val allowed = Website.weatherOrigin(origin, document())
-        if (!visible || allowed == null || pending != null) {
+        if (allowed == null || (!visible && allowed != scheduledOrigin) || pending != null) {
             callback.invoke(origin, false, false)
             return
         }
@@ -66,6 +72,7 @@ internal class BrowserLocation(
             when {
                 consent == false -> finish(false)
                 consent == true && access() != LocationAccess.NONE -> finish(true)
+                !visible -> finish(false)
                 else -> display.value = LocationRequest(request.id, allowed, consent == null)
             }
         }
@@ -103,7 +110,7 @@ internal class BrowserLocation(
         val request = pending ?: return
         pending = null
         display.value = null
-        val valid = visible && Website.weatherOrigin(request.rawOrigin, document()) == request.origin
+        val valid = (visible || scheduledOrigin == request.origin) && Website.weatherOrigin(request.rawOrigin, document()) == request.origin
         onDecision(allow && valid)
         request.callback.invoke(request.rawOrigin, allow && valid, false)
     }
